@@ -107,8 +107,50 @@ func TestUnsupportedV1FlagsFailClosed(t *testing.T) {
 	}
 }
 
+func TestParseArgsSSHAndRemoteCommandPassThrough(t *testing.T) {
+	opts, err := ParseArgs([]string{
+		"--proxy=localhost:3080",
+		"ssh",
+		"-t",
+		"-A",
+		"-L", "8080:127.0.0.1:80",
+		"-c", "local.teleport.test",
+		"alice@harness-node",
+		"ls", "-la", "--color=auto",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgs ssh failed: %v", err)
+	}
+	if opts.Command != "ssh" || !opts.TTY || !opts.TTYSet || !opts.ForwardAgent ||
+		len(opts.Forwards) != 1 || opts.Forwards[0] != "8080:127.0.0.1:80" ||
+		opts.Cluster != "local.teleport.test" || opts.SSHTarget != "alice@harness-node" {
+		t.Fatalf("unexpected ssh opts: %+v", opts)
+	}
+	if len(opts.SSHCommand) != 3 || opts.SSHCommand[0] != "ls" || opts.SSHCommand[1] != "-la" || opts.SSHCommand[2] != "--color=auto" {
+		t.Fatalf("remote command flags were not preserved verbatim: %v", opts.SSHCommand)
+	}
+
+	// Unsupported SSH flags fail closed.
+	for _, argv := range [][]string{
+		{"ssh", "-D", "1080", "alice@node"},
+		{"ssh", "-R", "8080:localhost:80", "alice@node"},
+		{"ssh", "-X", "alice@node"},
+		{"ssh", "-f", "alice@node"},
+		{"ssh", "--local", "alice@node", "echo hi"},
+		{"ssh", "--invite=bob", "alice@node"},
+	} {
+		o, err := ParseArgs(argv)
+		if err != nil {
+			t.Fatalf("ParseArgs(%v) failed: %v", argv, err)
+		}
+		if err := ValidateUnsupportedV1Flags(o); err == nil {
+			t.Fatalf("expected %v to fail closed as unsupported", argv)
+		}
+	}
+}
+
 func TestHelpRenderingPlainAndColor(t *testing.T) {
-	for _, cmd := range []string{"", "login", "logout"} {
+	for _, cmd := range []string{"", "login", "logout", "ssh", "headless"} {
 		var buf bytes.Buffer
 		r := &ui.Renderer{Out: &buf, Err: &buf, Color: false, UTF8: true, Width: 86}
 		r.RenderHelp(&buf, BuildHelpDoc(cmd))

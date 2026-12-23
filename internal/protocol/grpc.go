@@ -215,10 +215,16 @@ type UserCertsRequest struct {
 	RouteToCluster    string
 	AccessRequests    []string
 	KubernetesCluster string
+	NodeName          string
+	SSHLogin          string
 	Usage             CertUsage
 	Purpose           CertPurpose
 	SSHPublicKey      []byte
 	TLSPublicKey      []byte
+	// Optional MFA response for Purpose=SINGLE_USE_CERTS (spec §5.1, §5.2).
+	TOTPCode        string
+	WebAuthnResp    *WebAuthnAssertionResponse
+	BrowserMFAResp  *BrowserMFAResponse
 }
 
 // ReissuedCerts mirrors proto.Certs (exact field numbers from proto-minimal).
@@ -240,7 +246,16 @@ func (c *AuthGRPCClient) GenerateUserCerts(ctx context.Context, req UserCertsReq
 		enc.appendString(6, ar)
 	}
 	enc.appendString(7, req.KubernetesCluster)
+	enc.appendString(9, req.NodeName)
 	enc.appendInt32(10, int32(req.Usage))
+	if req.TOTPCode != "" || req.WebAuthnResp != nil || req.BrowserMFAResp != nil {
+		mfaBytes, err := encodeSessionMFAResponsePB(req.TOTPCode, req.WebAuthnResp, req.BrowserMFAResp)
+		if err != nil {
+			return nil, err
+		}
+		enc.appendMessage(18, mfaBytes)
+	}
+	enc.appendString(19, req.SSHLogin)
 	enc.appendInt32(21, int32(req.Purpose))
 	enc.appendBytes(22, req.SSHPublicKey)
 	enc.appendBytes(23, req.TLSPublicKey)
@@ -667,4 +682,142 @@ func encodeWebAuthnMFAResponsePB(a *WebAuthnAssertionResponse) ([]byte, error) {
 	var mfa pbEncoder
 	mfa.appendMessage(3, car.buf) // oneof Response: Webauthn = field 3
 	return mfa.buf, nil
+}
+
+// SessionMFAChallenge holds decoded per-session MFA challenges from CreateAuthenticateChallenge (spec §5.2).
+type SessionMFAChallenge struct {
+	Required          bool
+	MFARequiredEnum   int32 // 0=unspecified, 1=YES, 2=NO
+	HasTOTP           bool
+	WebAuthn          *WebAuthnCredentialAssertion
+	BrowserRequestID  string
+}
+
+// IsMFARequiredForNode invokes /proto.AuthService/IsMFARequired for an SSH node+login target (spec §5.2).
+func (c *AuthGRPCClient) IsMFARequiredForNode(ctx context.Context, node, login string) (bool, error) {
+	var nl pbEncoder
+	nl.appendString(1, node)
+	nl.appendString(2, login)
+
+	var req pbEncoder
+	req.appendMessage(3, nl.buf) // oneof Target: Node = field 3
+
+	raw, err := c.invokeUnary(ctx, "/proto.AuthService/IsMFARequired", req.buf)
+	if err != nil {
+		return false, err
+	}
+	fields, err := decodePBFields(raw)
+	if err != nil {
+		return false, err
+	}
+	var required bool
+	var enumVal int32
+	for _, f := range fields {
+		switch f.Num {
+		case 1:
+			required = f.Varint != 0
+		case 2:
+			enumVal = int32(f.Varint)
+		}
+	}
+	if enumVal == 1 { // MFA_REQUIRED_YES
+		return true, nil
+	}
+	if enumVal == 2 { // MFA_REQUIRED_NO
+		return false, nil
+	}
+	return required, nil
+}
+
+// CreateSessionMFAChallenge invokes /proto.AuthService/CreateAuthenticateChallenge for a per-session
+// SSH target with ContextUser, MFARequiredCheck(Node{node,login}), and ChallengeExtensions{USER_SESSION(6), NO(2)}.
+func (c *AuthGRPCClient) CreateSessionMFAChallenge(ctx context.Context, node, login, browserRedirectURL string) (*SessionMFAChallenge, error) {
+	var nl pbEncoder
+	nl.appendString(1, node)
+	nl.appendString(2, login)
+
+	var mfaCheck pbEncoder
+	mfaCheck.appendMessage(3, nl.buf)
+
+	var ext pbEncoder
+	ext.appendInt32(1, 6) // CHALLENGE_SCOPE_USER_SESSION = 6
+	ext.appendInt32(2, 2) // CHALLENGE_ALLOW_REUSE_NO = 2
+
+	var req pbEncoder
+	// oneof Request: ContextUser = field 3 (empty message)
+	req.appendTag(3, wireBytes)
+	req.appendVarint(0)
+	req.appendMessage(5, mfaCheck.buf)
+	req.appendMessage(6, ext.buf)
+	if browserRedirectURL != "" {
+		req.appendString(9, browserRedirectURL)
+	}
+
+	raw, err := c.invokeUnary(ctx, "/proto.AuthService/CreateAuthenticateChallenge", req.buf)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSessionMFAChallenge(raw)
+}
+
+func decodeSessionMFAChallenge(data []byte) (*SessionMFAChallenge, error) {
+	fields, err := decodePBFields(data)
+	if err != nil {
+		return nil, fmt.Errorf("decode MFAAuthenticateChallenge: %w", err)
+	}
+	out := &SessionMFAChallenge{}
+	for _, f := range fields {
+		switch f.Num {
+		case 2: // TOTPChallenge (present even if empty bytes)
+			out.HasTOTP = true
+		case 3: // WebauthnChallenge
+			if wa, err := decodeWebAuthnChallengeFromMFA(data); err == nil {
+				out.WebAuthn = wa
+			}
+		case 4: // MFARequired enum
+			out.MFARequiredEnum = int32(f.Varint)
+			out.Required = out.MFARequiredEnum == 1
+		case 6: // BrowserMFAChallenge { request_id = 1 }
+			if bf, err := decodePBFields(f.Bytes); err == nil {
+				for _, b := range bf {
+					if b.Num == 1 {
+						out.BrowserRequestID = string(b.Bytes)
+					}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func encodeSessionMFAResponsePB(totpCode string, webauthnResp *WebAuthnAssertionResponse, browserResp *BrowserMFAResponse) ([]byte, error) {
+	if totpCode != "" {
+		var tr pbEncoder
+		tr.appendString(1, totpCode)
+		var mfa pbEncoder
+		mfa.appendMessage(2, tr.buf) // oneof Response: TOTP = field 2
+		return mfa.buf, nil
+	}
+	if webauthnResp != nil {
+		return encodeWebAuthnMFAResponsePB(webauthnResp)
+	}
+	if browserResp != nil && browserResp.WebAuthnResponse != nil {
+		waBytes, err := encodeWebAuthnMFAResponsePB(browserResp.WebAuthnResponse)
+		if err != nil {
+			return nil, err
+		}
+		// Extract the inner CredentialAssertionResponse bytes from field 3 of waBytes.
+		fields, err := decodePBFields(waBytes)
+		if err != nil || len(fields) == 0 {
+			return nil, fmt.Errorf("encode browser MFA response: invalid webauthn payload")
+		}
+		var br pbEncoder
+		br.appendString(1, browserResp.RequestID)
+		br.appendMessage(2, fields[0].Bytes)
+
+		var mfa pbEncoder
+		mfa.appendMessage(5, br.buf) // oneof Response: Browser = field 5
+		return mfa.buf, nil
+	}
+	return nil, fmt.Errorf("empty MFA response")
 }

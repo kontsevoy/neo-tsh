@@ -10,14 +10,14 @@ import (
 	"neo-tsh/internal/ui"
 )
 
-const Version = "0.1.0-neo"
+const Version = "0.2.0-neo"
 
-// Options holds all parsed CLI arguments for neo-login (exact tsh login / tsh logout parity).
+// Options holds all parsed CLI arguments for neo-tsh (login, logout, ssh, headless).
 type Options struct {
-	Command  string // "login", "logout", "version", "help"
+	Command  string // "login", "logout", "ssh", "headless", "version", "help"
 	ShowHelp bool
 
-	// Global flags (shared by login and logout)
+	// Global flags (shared across subcommands)
 	Login                 string
 	Proxy                 string
 	Relay                 string
@@ -57,12 +57,36 @@ type Options struct {
 	KubeCluster      string
 	Verbose          bool
 
-	// Positional argument for login: [<cluster>]
-	Cluster string
+	// SSH-only flags
+	SSHPort           int
+	ForwardAgent      bool
+	Forwards          []string // -L
+	DynamicForwards   []string // -D (unsupported in v1)
+	RemoteForwards    []string // -R (unsupported in v1)
+	LocalExec         bool     // --local (unsupported in v1)
+	TTY               bool     // -t / --[no-]tty
+	TTYSet            bool
+	NoRemoteExec      bool     // -N
+	SSHOptions        []string // -o (unsupported in v1)
+	X11Untrusted      bool     // -X (unsupported in v1)
+	X11Trusted        bool     // -Y (unsupported in v1)
+	X11Timeout        string
+	Invite            []string // --invite (unsupported in v1)
+	SessionReason     string   // --reason (unsupported in v1)
+	ParticipantReq    bool     // --participant-req (unsupported in v1)
+	RequestMode       string   // --request-mode
+	DisableAccessReq  bool     // --disable-access-request
+	LogDir            string   // --log-dir (unsupported in v1)
+	NoResume          bool     // --no-resume
+	Relogin           bool     // --relogin
+	ForkAfterAuth     bool     // -f (unsupported in v1)
 
-	// Subcommand arguments for headless: approve|deny <request-id>
-	HeadlessAction    string
-	HeadlessRequestID string
+	// Positional arguments
+	Cluster           string   // login [<cluster>] or ssh -c/--cluster
+	SSHTarget         string   // ssh <[user@]host>
+	SSHCommand        []string // ssh [<command>...]
+	HeadlessAction    string   // headless <approve|deny>
+	HeadlessRequestID string   // headless <approve|deny> <request-id>
 }
 
 type flagKind int
@@ -73,23 +97,31 @@ const (
 	flagStringSlice
 )
 
+type flagScope int
+
+const (
+	scopeGlobal flagScope = iota
+	scopeLoginOnly
+	scopeSSHOnly
+)
+
 type flagSpec struct {
 	Group       string
 	Short       string
 	Long        string
 	Kind        flagKind
+	Scope       flagScope
 	Negatable   bool
 	ValueHint   string
 	Default     string
 	EnvVar      string
 	Description string
-	LoginOnly   bool
 	Unsupported bool
 	Set         func(opts *Options, val string, boolVal bool) error
 }
 
 func defaultOptions() *Options {
-	opts := &Options{
+	return &Options{
 		Login:                 os.Getenv("TELEPORT_LOGIN"),
 		Proxy:                 os.Getenv("TELEPORT_PROXY"),
 		Relay:                 os.Getenv("TELEPORT_RELAY"),
@@ -104,8 +136,9 @@ func defaultOptions() *Options {
 		MLock:                 envOrDefault("TELEPORT_MLOCK_MODE", "auto"),
 		PIVSlot:               os.Getenv("TELEPORT_PIV_SLOT"),
 		Format:                "file",
+		RequestMode:           envOrDefault("TELEPORT_REQUEST_MODE", "resource"),
+		NoResume:              parseEnvBool("TELEPORT_NO_RESUME"),
 	}
-	return opts
 }
 
 func envOrDefault(key, def string) string {
@@ -190,8 +223,8 @@ func allFlagSpecs() []flagSpec {
 			Group:       "Connection & Identity",
 			Long:        "force",
 			Kind:        flagBool,
+			Scope:       scopeLoginOnly,
 			Negatable:   true,
-			LoginOnly:   true,
 			Description: "Force re-authentication even if the current session is still valid.",
 			Set:         func(o *Options, _ string, b bool) error { o.Force = b; return nil },
 		},
@@ -207,10 +240,245 @@ func allFlagSpecs() []flagSpec {
 			Group:       "Connection & Identity",
 			Long:        "kube-cluster",
 			Kind:        flagString,
+			Scope:       scopeLoginOnly,
 			ValueHint:   "KUBE-CLUSTER",
-			LoginOnly:   true,
 			Description: "Name of the Kubernetes cluster to include in the issued certificate.",
 			Set:         func(o *Options, v string, _ bool) error { o.KubeCluster = v; return nil },
+		},
+
+		// --- SSH Session & Forwarding ---
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "p",
+			Long:        "port",
+			Kind:        flagString,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "PORT",
+			Description: "SSH port on the remote host (0 lets Proxy resolve node's default port).",
+			Set: func(o *Options, v string, _ bool) error {
+				p, err := strconv.Atoi(v)
+				if err != nil || p < 0 || p > 65535 {
+					return fmt.Errorf("invalid --port value %q", v)
+				}
+				o.SSHPort = p
+				return nil
+			},
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "c",
+			Long:        "cluster",
+			Kind:        flagString,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "CLUSTER",
+			Description: "Specify the Teleport cluster to connect to.",
+			Set:         func(o *Options, v string, _ bool) error { o.Cluster = v; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "t",
+			Long:        "tty",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Description: "Force pseudo-terminal (PTY) allocation.",
+			Set:         func(o *Options, _ string, b bool) error { o.TTY = b; o.TTYSet = true; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "N",
+			Long:        "no-remote-exec",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Description: "Do not execute a remote command (useful with -L port forwarding).",
+			Set:         func(o *Options, _ string, b bool) error { o.NoRemoteExec = b; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "L",
+			Long:        "forward",
+			Kind:        flagStringSlice,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "SPEC",
+			Description: "Forward local loopback port to remote host ([bind:]local_port:target_host:target_port).",
+			Set:         func(o *Options, v string, _ bool) error { o.Forwards = append(o.Forwards, v); return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "A",
+			Long:        "forward-agent",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Description: "Forward local SSH agent ($SSH_AUTH_SOCK) to the target node.",
+			Set:         func(o *Options, _ string, b bool) error { o.ForwardAgent = b; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "D",
+			Long:        "dynamic-forward",
+			Kind:        flagStringSlice,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "SPEC",
+			Unsupported: true,
+			Description: "Dynamic SOCKS5 port forwarding.",
+			Set:         func(o *Options, v string, _ bool) error { o.DynamicForwards = append(o.DynamicForwards, v); return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "R",
+			Long:        "remote-forward",
+			Kind:        flagStringSlice,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "SPEC",
+			Unsupported: true,
+			Description: "Remote-to-local port forwarding.",
+			Set:         func(o *Options, v string, _ bool) error { o.RemoteForwards = append(o.RemoteForwards, v); return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "o",
+			Long:        "option",
+			Kind:        flagStringSlice,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "OPTION",
+			Unsupported: true,
+			Description: "OpenSSH configuration option (key=value).",
+			Set:         func(o *Options, v string, _ bool) error { o.SSHOptions = append(o.SSHOptions, v); return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "X",
+			Long:        "x11-untrusted",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Unsupported: true,
+			Description: "Untrusted X11 forwarding.",
+			Set:         func(o *Options, _ string, b bool) error { o.X11Untrusted = b; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "Y",
+			Long:        "x11-trusted",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Unsupported: true,
+			Description: "Trusted X11 forwarding.",
+			Set:         func(o *Options, _ string, b bool) error { o.X11Trusted = b; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "x11-untrusted-timeout",
+			Kind:        flagString,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "DURATION",
+			Default:     "10m",
+			Unsupported: true,
+			Description: "Timeout for untrusted X11 forwarding.",
+			Set:         func(o *Options, v string, _ bool) error { o.X11Timeout = v; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "local",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Unsupported: true,
+			Description: "Execute command locally after connecting.",
+			Set:         func(o *Options, _ string, b bool) error { o.LocalExec = b; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Short:       "f",
+			Long:        "fork-after-authentication",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Unsupported: true,
+			Description: "Run in background after authentication.",
+			Set:         func(o *Options, _ string, b bool) error { o.ForkAfterAuth = b; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "invite",
+			Kind:        flagStringSlice,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "USERS",
+			Unsupported: true,
+			Description: "Invite people to a moderated session.",
+			Set:         func(o *Options, v string, _ bool) error { o.Invite = append(o.Invite, v); return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "reason",
+			Kind:        flagString,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "REASON",
+			Unsupported: true,
+			Description: "Purpose of a moderated session.",
+			Set:         func(o *Options, v string, _ bool) error { o.SessionReason = v; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "participant-req",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Unsupported: true,
+			Description: "Show required participants for a moderated session.",
+			Set:         func(o *Options, _ string, b bool) error { o.ParticipantReq = b; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "log-dir",
+			Kind:        flagString,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "DIR",
+			Unsupported: true,
+			Description: "Directory to log multi-node command output.",
+			Set:         func(o *Options, v string, _ bool) error { o.LogDir = v; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "request-mode",
+			Kind:        flagString,
+			Scope:       scopeSSHOnly,
+			ValueHint:   "MODE",
+			Default:     "resource",
+			EnvVar:      "TELEPORT_REQUEST_MODE",
+			Description: "Automatic access request mode (accepted for tsh compatibility).",
+			Set:         func(o *Options, v string, _ bool) error { o.RequestMode = v; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "disable-access-request",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Description: "Disable automatic resource access requests.",
+			Set:         func(o *Options, _ string, b bool) error { o.DisableAccessReq = b; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "no-resume",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			EnvVar:      "TELEPORT_NO_RESUME",
+			Description: "Disable SSH connection resumption.",
+			Set:         func(o *Options, _ string, b bool) error { o.NoResume = b; return nil },
+		},
+		{
+			Group:       "SSH Session & Forwarding",
+			Long:        "relogin",
+			Kind:        flagBool,
+			Scope:       scopeSSHOnly,
+			Negatable:   true,
+			Description: "Permit re-authentication on a failed command.",
+			Set:         func(o *Options, _ string, b bool) error { o.Relogin = b; return nil },
 		},
 
 		// --- Output & Keys ---
@@ -219,8 +487,8 @@ func allFlagSpecs() []flagSpec {
 			Short:       "o",
 			Long:        "out",
 			Kind:        flagString,
+			Scope:       scopeLoginOnly,
 			ValueHint:   "OUT",
-			LoginOnly:   true,
 			Description: "Write credentials to an identity file instead of updating ~/.tsh.",
 			Set:         func(o *Options, v string, _ bool) error { o.Out = v; return nil },
 		},
@@ -229,9 +497,9 @@ func allFlagSpecs() []flagSpec {
 			Short:       "f",
 			Long:        "format",
 			Kind:        flagString,
+			Scope:       scopeLoginOnly,
 			ValueHint:   "FORMAT",
 			Default:     "file",
-			LoginOnly:   true,
 			Description: "Identity output format: file, openssh, or kubernetes.",
 			Set: func(o *Options, v string, _ bool) error {
 				switch strings.ToLower(v) {
@@ -247,8 +515,8 @@ func allFlagSpecs() []flagSpec {
 			Group:       "Output & Keys",
 			Long:        "overwrite",
 			Kind:        flagBool,
+			Scope:       scopeLoginOnly,
 			Negatable:   true,
-			LoginOnly:   true,
 			Description: "Overwrite an existing identity output file specified with -o/--out.",
 			Set:         func(o *Options, _ string, b bool) error { o.Overwrite = b; return nil },
 		},
@@ -303,8 +571,8 @@ func allFlagSpecs() []flagSpec {
 			Group:       "Access Requests",
 			Long:        "request-roles",
 			Kind:        flagStringSlice,
+			Scope:       scopeLoginOnly,
 			ValueHint:   "ROLES",
-			LoginOnly:   true,
 			Description: "Request one or more extra roles (comma-separated or repeatable).",
 			Set: func(o *Options, v string, _ bool) error {
 				for _, part := range strings.Split(v, ",") {
@@ -319,17 +587,17 @@ func allFlagSpecs() []flagSpec {
 			Group:       "Access Requests",
 			Long:        "request-reason",
 			Kind:        flagString,
+			Scope:       scopeGlobal,
 			ValueHint:   "REASON",
-			LoginOnly:   true,
-			Description: "Reason for requesting additional roles.",
+			Description: "Reason for requesting additional roles or access.",
 			Set:         func(o *Options, v string, _ bool) error { o.RequestReason = v; return nil },
 		},
 		{
 			Group:       "Access Requests",
 			Long:        "request-reviewers",
 			Kind:        flagStringSlice,
+			Scope:       scopeLoginOnly,
 			ValueHint:   "REVIEWERS",
-			LoginOnly:   true,
 			Description: "Suggested reviewers for the role access request.",
 			Set: func(o *Options, v string, _ bool) error {
 				for _, part := range strings.Split(v, ",") {
@@ -344,8 +612,8 @@ func allFlagSpecs() []flagSpec {
 			Group:       "Access Requests",
 			Long:        "request-nowait",
 			Kind:        flagBool,
+			Scope:       scopeLoginOnly,
 			Negatable:   true,
-			LoginOnly:   true,
 			Description: "Finish without waiting for access request approval.",
 			Set:         func(o *Options, _ string, b bool) error { o.RequestNoWait = b; return nil },
 		},
@@ -353,8 +621,8 @@ func allFlagSpecs() []flagSpec {
 			Group:       "Access Requests",
 			Long:        "request-id",
 			Kind:        flagString,
+			Scope:       scopeLoginOnly,
 			ValueHint:   "REQUEST-ID",
-			LoginOnly:   true,
 			Description: "Reissue login certificates with an already-approved access request ID.",
 			Set:         func(o *Options, v string, _ bool) error { o.RequestID = v; return nil },
 		},
@@ -366,7 +634,7 @@ func allFlagSpecs() []flagSpec {
 			Kind:        flagString,
 			ValueHint:   "HOST:PORT",
 			EnvVar:      "TELEPORT_LOGIN_BIND_ADDR",
-			Description: "Override loopback host:port used for the local SSO callback listener.",
+			Description: "Override loopback host:port used for the local SSO/MFA callback listener.",
 			Set:         func(o *Options, v string, _ bool) error { o.BindAddr = v; return nil },
 		},
 		{
@@ -374,15 +642,15 @@ func allFlagSpecs() []flagSpec {
 			Long:        "callback",
 			Kind:        flagString,
 			ValueHint:   "HOST:PORT",
-			Description: "Override base host:port in the SSO callback URL. Requires --bind-addr.",
+			Description: "Override base host:port in the callback URL. Requires --bind-addr.",
 			Set:         func(o *Options, v string, _ bool) error { o.Callback = v; return nil },
 		},
 		{
 			Group:       "Browser & SSO",
 			Long:        "browser",
 			Kind:        flagString,
+			Scope:       scopeGlobal,
 			ValueHint:   "BROWSER",
-			LoginOnly:   true,
 			Description: "Set to 'none' to suppress opening a browser, or pass a browser command.",
 			Set:         func(o *Options, v string, _ bool) error { o.Browser = v; return nil },
 		},
@@ -393,7 +661,7 @@ func allFlagSpecs() []flagSpec {
 			ValueHint:   "MODE",
 			Default:     "auto",
 			EnvVar:      "TELEPORT_MFA_MODE",
-			Description: "Preferred MFA mode: auto, cross-platform, platform, browser, or otp (sso unsupported in v1.1).",
+			Description: "Preferred MFA mode: auto, cross-platform, platform, browser, or otp (sso unsupported).",
 			Set: func(o *Options, v string, _ bool) error {
 				switch strings.ToLower(v) {
 				case "auto", "cross-platform", "platform", "otp", "sso", "browser":
@@ -411,8 +679,8 @@ func allFlagSpecs() []flagSpec {
 			Short:       "v",
 			Long:        "verbose",
 			Kind:        flagBool,
+			Scope:       scopeLoginOnly,
 			Negatable:   true,
-			LoginOnly:   true,
 			Description: "Show extended certificate, OID, and storage path details.",
 			Set:         func(o *Options, _ string, b bool) error { o.Verbose = b; return nil },
 		},
@@ -457,7 +725,7 @@ func allFlagSpecs() []flagSpec {
 			Kind:        flagBool,
 			Negatable:   true,
 			Default:     "true",
-			Description: "Accepted for tsh compatibility (applies to SSH sessions).",
+			Description: "Enable SSH escape sequences (~., ~?, ~~) during interactive PTY sessions.",
 			Set:         func(o *Options, _ string, b bool) error { o.EnableEscapeSequences = b; return nil },
 		},
 		{
@@ -471,22 +739,22 @@ func allFlagSpecs() []flagSpec {
 		},
 		{
 			Group:       "Diagnostics & Advanced",
-			Long:        "relay",
-			Kind:        flagString,
-			ValueHint:   "RELAY",
-			EnvVar:      "TELEPORT_RELAY",
-			Unsupported: true,
-			Description: "Teleport relay address (none/default accepted; custom relays unsupported in v1).",
-			Set:         func(o *Options, v string, _ bool) error { o.Relay = v; return nil },
-		},
-		{
-			Group:       "Diagnostics & Advanced",
 			Long:        "headless",
 			Kind:        flagBool,
 			Negatable:   true,
 			EnvVar:      "TELEPORT_HEADLESS",
 			Description: "Use headless login (stateless in-memory keys; shorthand for --auth=headless).",
 			Set:         func(o *Options, _ string, b bool) error { o.Headless = b; return nil },
+		},
+		{
+			Group:       "Diagnostics & Advanced",
+			Long:        "relay",
+			Kind:        flagString,
+			ValueHint:   "RELAY",
+			EnvVar:      "TELEPORT_RELAY",
+			Unsupported: true,
+			Description: "Teleport relay address (none/default accepted; custom relays unsupported).",
+			Set:         func(o *Options, v string, _ bool) error { o.Relay = v; return nil },
 		},
 		{
 			Group:       "Diagnostics & Advanced",
@@ -502,8 +770,8 @@ func allFlagSpecs() []flagSpec {
 			Group:       "Diagnostics & Advanced",
 			Long:        "scope",
 			Kind:        flagString,
+			Scope:       scopeLoginOnly,
 			ValueHint:   "SCOPE",
-			LoginOnly:   true,
 			Unsupported: true,
 			Description: "Pin credentials to a Teleport scope.",
 			Set:         func(o *Options, v string, _ bool) error { o.Scope = v; o.ScopeSet = true; return nil },
@@ -511,23 +779,48 @@ func allFlagSpecs() []flagSpec {
 	}
 }
 
-// ParseArgs parses neo-login CLI arguments, supporting global flags both before and
-// after the subcommand, exact tsh flag names, and --[no-] boolean negation.
+// ParseArgs parses neo-tsh CLI arguments, supporting global flags before or after the subcommand,
+// --[no-] boolean negation, and preserving remote SSH command tokens verbatim after <[user@]host>.
 func ParseArgs(args []string) (*Options, error) {
 	opts := defaultOptions()
 	specs := allFlagSpecs()
 
-	byLong := make(map[string]*flagSpec, len(specs))
-	byShort := make(map[string]*flagSpec)
-	for i := range specs {
-		byLong[specs[i].Long] = &specs[i]
-		if specs[i].Short != "" {
-			byShort[specs[i].Short] = &specs[i]
+	// Note: -o and -f exist in both login (-o/--out, -f/--format) and ssh (-o/--option, -f/--fork-after-authentication).
+	// Resolve short flags contextually based on the active command!
+	lookupLong := func(name string, cmd string) *flagSpec {
+		for i := range specs {
+			if specs[i].Long == name && flagAllowedForCommand(specs[i].Scope, cmd) {
+				return &specs[i]
+			}
 		}
+		// Fallback to any matching long name so we can give a clear "only valid with X" error.
+		for i := range specs {
+			if specs[i].Long == name {
+				return &specs[i]
+			}
+		}
+		return nil
+	}
+
+	lookupShort := func(short string, cmd string) *flagSpec {
+		for i := range specs {
+			if specs[i].Short == short && flagAllowedForCommand(specs[i].Scope, cmd) {
+				return &specs[i]
+			}
+		}
+		for i := range specs {
+			if specs[i].Short == short {
+				return &specs[i]
+			}
+		}
+		return nil
 	}
 
 	var positionals []string
-	var usedLoginOnly []string
+	var usedScoped []struct {
+		flag  string
+		scope flagScope
+	}
 	stopFlags := false
 
 	for i := 0; i < len(args); i++ {
@@ -548,7 +841,7 @@ func ParseArgs(args []string) (*Options, error) {
 			continue
 		}
 
-		if arg == "--version" {
+		if arg == "--version" && opts.Command == "" {
 			opts.Command = "version"
 			continue
 		}
@@ -566,9 +859,9 @@ func ParseArgs(args []string) (*Options, error) {
 			}
 
 			negated := false
-			spec := byLong[name]
+			spec := lookupLong(name, opts.Command)
 			if spec == nil && strings.HasPrefix(name, "no-") {
-				if cand := byLong[strings.TrimPrefix(name, "no-")]; cand != nil && cand.Negatable {
+				if cand := lookupLong(strings.TrimPrefix(name, "no-"), opts.Command); cand != nil && cand.Negatable {
 					spec = cand
 					negated = true
 				}
@@ -577,8 +870,11 @@ func ParseArgs(args []string) (*Options, error) {
 				return nil, fmt.Errorf("unknown flag --%s (run with --help to see available flags)", name)
 			}
 
-			if spec.LoginOnly {
-				usedLoginOnly = append(usedLoginOnly, "--"+spec.Long)
+			if spec.Scope != scopeGlobal {
+				usedScoped = append(usedScoped, struct {
+					flag  string
+					scope flagScope
+				}{"--" + spec.Long, spec.Scope})
 			}
 
 			if spec.Kind == flagBool {
@@ -616,7 +912,7 @@ func ParseArgs(args []string) (*Options, error) {
 			continue
 		}
 
-		// Short flag: -l, -l=val, -l val, -d, -v
+		// Short flag: -l, -l=val, -l val, -t, -Nt, -L8080:127.0.0.1:80
 		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
 			raw := arg[1:]
 			name := raw
@@ -627,22 +923,20 @@ func ParseArgs(args []string) (*Options, error) {
 				eqVal = raw[eq+1:]
 				hasEq = true
 			} else if len(raw) > 1 {
-				// Support attached value like -o/tmp/id or -lroot or combined -dv
 				first := raw[:1]
-				if s := byShort[first]; s != nil && s.Kind != flagBool {
+				if s := lookupShort(first, opts.Command); s != nil && s.Kind != flagBool {
 					name = first
 					eqVal = raw[1:]
 					hasEq = true
 				}
 			}
 
-			spec := byShort[name]
+			spec := lookupShort(name, opts.Command)
 			if spec == nil {
-				// Check combined boolean short flags like -dv
 				if !hasEq && len(raw) > 1 {
 					allBool := true
 					for _, ch := range raw {
-						s := byShort[string(ch)]
+						s := lookupShort(string(ch), opts.Command)
 						if s == nil || s.Kind != flagBool {
 							allBool = false
 							break
@@ -650,9 +944,12 @@ func ParseArgs(args []string) (*Options, error) {
 					}
 					if allBool {
 						for _, ch := range raw {
-							s := byShort[string(ch)]
-							if s.LoginOnly {
-								usedLoginOnly = append(usedLoginOnly, "-"+s.Short)
+							s := lookupShort(string(ch), opts.Command)
+							if s.Scope != scopeGlobal {
+								usedScoped = append(usedScoped, struct {
+									flag  string
+									scope flagScope
+								}{"-" + s.Short, s.Scope})
 							}
 							if err := s.Set(opts, "", true); err != nil {
 								return nil, err
@@ -664,8 +961,11 @@ func ParseArgs(args []string) (*Options, error) {
 				return nil, fmt.Errorf("unknown flag -%s (run with --help to see available flags)", name)
 			}
 
-			if spec.LoginOnly {
-				usedLoginOnly = append(usedLoginOnly, "-"+spec.Short)
+			if spec.Scope != scopeGlobal {
+				usedScoped = append(usedScoped, struct {
+					flag  string
+					scope flagScope
+				}{"-" + spec.Short, spec.Scope})
 			}
 
 			if spec.Kind == flagBool {
@@ -702,15 +1002,19 @@ func ParseArgs(args []string) (*Options, error) {
 		// Positional token: first non-flag selects subcommand if not yet set.
 		if opts.Command == "" {
 			switch arg {
-			case "login", "logout", "headless", "version", "help":
+			case "login", "logout", "ssh", "headless", "version", "help":
 				opts.Command = arg
 				continue
 			default:
-				return nil, fmt.Errorf("unknown command %q (expected 'login', 'logout', or 'headless'; run with --help)", arg)
+				return nil, fmt.Errorf("unknown command %q (expected 'login', 'logout', 'ssh', or 'headless'; run with --help)", arg)
 			}
 		}
 
 		positionals = append(positionals, arg)
+		// For 'ssh', once <[user@]host> is captured, stop parsing flags so remote commands like `ls -la` pass through verbatim!
+		if opts.Command == "ssh" && len(positionals) == 1 {
+			stopFlags = true
+		}
 	}
 
 	if opts.Command == "help" {
@@ -718,7 +1022,7 @@ func ParseArgs(args []string) (*Options, error) {
 		opts.Command = ""
 		if len(positionals) > 0 {
 			switch positionals[0] {
-			case "login", "logout", "headless":
+			case "login", "logout", "ssh", "headless":
 				opts.Command = positionals[0]
 			}
 		}
@@ -734,6 +1038,13 @@ func ParseArgs(args []string) (*Options, error) {
 		return opts, nil
 	}
 
+	// Enforce command-specific flag scopes cleanly.
+	for _, u := range usedScoped {
+		if !flagAllowedForCommand(u.scope, opts.Command) {
+			return nil, fmt.Errorf("flag %s is not valid with %q", u.flag, opts.Command)
+		}
+	}
+
 	switch opts.Command {
 	case "login":
 		if len(positionals) > 1 {
@@ -743,11 +1054,16 @@ func ParseArgs(args []string) (*Options, error) {
 			opts.Cluster = positionals[0]
 		}
 	case "logout":
-		if len(usedLoginOnly) > 0 {
-			return nil, fmt.Errorf("flag %s is only valid with 'login', not 'logout'", usedLoginOnly[0])
-		}
 		if len(positionals) > 0 {
 			return nil, fmt.Errorf("'logout' does not take positional arguments (got %q)", positionals[0])
+		}
+	case "ssh":
+		if len(positionals) == 0 {
+			return nil, fmt.Errorf("'ssh' requires a target <[user@]host> (run 'neo-tsh ssh --help')")
+		}
+		opts.SSHTarget = positionals[0]
+		if len(positionals) > 1 {
+			opts.SSHCommand = positionals[1:]
 		}
 	case "headless":
 		if len(positionals) == 0 {
@@ -755,13 +1071,26 @@ func ParseArgs(args []string) (*Options, error) {
 			return opts, nil
 		}
 		if len(positionals) != 2 || (positionals[0] != "approve" && positionals[0] != "deny") {
-			return nil, fmt.Errorf("usage: neo-login headless <approve|deny> [<flags>] <request-id>")
+			return nil, fmt.Errorf("usage: neo-tsh headless <approve|deny> [<flags>] <request-id>")
 		}
 		opts.HeadlessAction = positionals[0]
 		opts.HeadlessRequestID = positionals[1]
 	}
 
 	return opts, nil
+}
+
+func flagAllowedForCommand(scope flagScope, cmd string) bool {
+	switch scope {
+	case scopeGlobal:
+		return true
+	case scopeLoginOnly:
+		return cmd == "" || cmd == "login"
+	case scopeSSHOnly:
+		return cmd == "" || cmd == "ssh"
+	default:
+		return false
+	}
 }
 
 // ValidateUnsupportedV1Flags enforces fail-closed behavior for flags outside v1.2 scope.
@@ -795,26 +1124,55 @@ func ValidateUnsupportedV1Flags(opts *Options) error {
 	if opts.Callback != "" && opts.BindAddr == "" {
 		return fmt.Errorf("--callback must be used together with --bind-addr")
 	}
+
+	// SSH cutlist flags
+	if len(opts.DynamicForwards) > 0 {
+		return &UnsupportedError{Feature: "Dynamic SOCKS5 forwarding (-D)", Reason: "SOCKS5 dynamic forwarding is excluded from v1."}
+	}
+	if len(opts.RemoteForwards) > 0 {
+		return &UnsupportedError{Feature: "Remote port forwarding (-R)", Reason: "Remote port forwarding (-R) is excluded from v1; use -L for local port forwarding."}
+	}
+	if opts.X11Untrusted || opts.X11Trusted || opts.X11Timeout != "" {
+		return &UnsupportedError{Feature: "X11 forwarding (-X / -Y)", Reason: "X11 forwarding is excluded from v1."}
+	}
+	if opts.ForkAfterAuth {
+		return &UnsupportedError{Feature: "Background fork (-f)", Reason: "Forking to background after authentication is excluded from v1."}
+	}
+	if opts.LocalExec {
+		return &UnsupportedError{Feature: "Local command execution (--local)", Reason: "--local execution is excluded from v1."}
+	}
+	if len(opts.Invite) > 0 || opts.SessionReason != "" || opts.ParticipantReq {
+		return &UnsupportedError{Feature: "Moderated sessions (--invite / --reason / --participant-req)", Reason: "Moderated session controls are excluded from v1."}
+	}
+	if opts.LogDir != "" {
+		return &UnsupportedError{Feature: "Multi-node log directory (--log-dir)", Reason: "Multi-node execution logging (--log-dir) is excluded from v1."}
+	}
+	if len(opts.SSHOptions) > 0 {
+		return &UnsupportedError{Feature: "OpenSSH options (-o/--option)", Reason: "Arbitrary OpenSSH -o options are excluded from v1."}
+	}
+
 	return nil
 }
 
-// UnsupportedError signals a parsed compatibility flag that is intentionally unsupported in v1.
+// UnsupportedError signals a parsed compatibility flag that is intentionally unsupported in v1.2.
 type UnsupportedError struct {
 	Feature string
 	Reason  string
 }
 
 func (e *UnsupportedError) Error() string {
-	return fmt.Sprintf("%s is not supported in v1: %s", e.Feature, e.Reason)
+	return fmt.Sprintf("%s is not supported: %s", e.Feature, e.Reason)
 }
 
-// BuildHelpDoc generates structured HelpDoc for root, login, logout, or headless.
+// BuildHelpDoc generates structured HelpDoc for root, login, logout, ssh, or headless.
 func BuildHelpDoc(command string) ui.HelpDoc {
 	switch command {
 	case "login":
 		return buildLoginHelp()
 	case "logout":
 		return buildLogoutHelp()
+	case "ssh":
+		return buildSSHHelp()
 	case "headless":
 		return buildHeadlessHelp()
 	default:
@@ -824,20 +1182,22 @@ func BuildHelpDoc(command string) ui.HelpDoc {
 
 func buildRootHelp() ui.HelpDoc {
 	return ui.HelpDoc{
-		Brand:   "neo-login",
+		Brand:   "neo-tsh",
 		Version: "v" + Version,
-		Summary: "A crisp, minimal Teleport authentication CLI with full tsh login/logout flag parity.",
+		Summary: "A fast, minimal Teleport CLI with native SSH, WebAuthn/CTAP2, Browser MFA, and ~/.tsh compatibility.",
 		Usage: []string{
-			"neo-login login [<flags>] [<cluster>]",
-			"neo-login logout [<flags>]",
-			"neo-login headless <approve|deny> [<flags>] <request-id>",
+			"neo-tsh login [<flags>] [<cluster>]",
+			"neo-tsh ssh [<flags>] <[user@]host> [<command>...]",
+			"neo-tsh logout [<flags>]",
+			"neo-tsh headless <approve|deny> [<flags>] <request-id>",
 		},
 		Commands: []ui.HelpItem{
 			{Name: "login", Description: "Log in to a Teleport cluster and retrieve short-lived SSH & TLS certificates."},
+			{Name: "ssh", Description: "Run an interactive shell, execute commands, or forward ports over Teleport ProxySSH."},
 			{Name: "logout", Description: "Delete stored cluster certificates, keys, and active profiles."},
 			{Name: "headless", Description: "Approve or deny pending headless CLI login requests via WebAuthn MFA."},
-			{Name: "version", Description: "Print neo-login version information."},
-			{Name: "help", Description: "Show help for a command (e.g. 'neo-login help login')."},
+			{Name: "version", Description: "Print neo-tsh version information."},
+			{Name: "help", Description: "Show help for a command (e.g. 'neo-tsh help ssh')."},
 		},
 		Notes: []string{
 			"Global flags (--proxy, --user, --insecure, etc.) may be placed before or after the subcommand.",
@@ -845,97 +1205,128 @@ func buildRootHelp() ui.HelpDoc {
 			"TLS routing (proxy_listener_mode: multiplex) is required; legacy separate-port clusters fail closed.",
 		},
 		Examples: []ui.HelpExample{
-			{Comment: "Log in to a cluster using local auth + TOTP", Command: "neo-login login --proxy=teleport.example.com --user=alice"},
-			{Comment: "Log in to a local test cluster with self-signed TLS", Command: "neo-login login --proxy=localhost:3080 --user=alice --insecure"},
-			{Comment: "Log out and wipe all stored session credentials", Command: "neo-login logout"},
+			{Comment: "Log in to a cluster (auto TOTP / FIDO2 CTAP2 / Browser MFA / SSO)", Command: "neo-tsh login --proxy=teleport.example.com --user=alice"},
+			{Comment: "Open an interactive SSH shell on a node", Command: "neo-tsh ssh root@prod-web-01"},
+			{Comment: "Run a remote command with clean stdout piping", Command: "neo-tsh ssh alice@prod-web-01 uname -a"},
+			{Comment: "Forward local loopback port 8080 to a remote service", Command: "neo-tsh ssh -N -L 8080:127.0.0.1:80 alice@prod-web-01"},
+			{Comment: "Log out and wipe all stored session credentials", Command: "neo-tsh logout"},
 		},
-		Footer: "Run 'neo-login login --help' or 'neo-login logout --help' for full flag reference.",
+		Footer: "Run 'neo-tsh <command> --help' for the full flag reference of any command.",
 	}
 }
 
 func buildLoginHelp() ui.HelpDoc {
 	return ui.HelpDoc{
-		Brand:   "neo-login login",
+		Brand:   "neo-tsh login",
 		Version: "v" + Version,
 		Summary: "Log in to a Teleport cluster and retrieve short-lived session certificates.",
 		Usage: []string{
-			"neo-login login [<flags>] [<cluster>]",
-			"neo-login [<flags>] login [<cluster>]",
+			"neo-tsh login [<flags>] [<cluster>]",
+			"neo-tsh [<flags>] login [<cluster>]",
 		},
 		Args: []ui.HelpItem{
 			{Name: "[<cluster>]", Description: "Specify the Teleport cluster (root or leaf) to connect to."},
 		},
-		FlagGroups: groupFlags(true),
+		FlagGroups: groupFlagsFor("login"),
 		Notes: []string{
 			"The proxy address format is host[:https_port[,ssh_proxy_port]] (defaults to port 443).",
-			"Local authentication supports TOTP, direct FIDO2/WebAuthn security keys (pure-Go CTAP2), Browser MFA (--mfa-mode=browser), and passwordless (--auth=passwordless).",
+			"Local authentication supports TOTP, direct FIDO2/WebAuthn security keys (pure-Go CTAP2), Browser MFA (--mfa-mode=browser), passwordless (--auth=passwordless), and headless (--headless).",
 			"SSO authentication (OIDC, SAML, GitHub) uses a one-time loopback callback encrypted with AES-256-GCM.",
 		},
 		Examples: []ui.HelpExample{
-			{Comment: "Use custom HTTPS port 8080 and SSH proxy port 8023", Command: "neo-login --proxy=host.example.com:8080,8023 login"},
-			{Comment: "Log in with WebAuthn via Browser MFA (passkeys or security keys)", Command: "neo-login login --proxy=host.example.com --mfa-mode=browser"},
-			{Comment: "Log in passwordless with a FIDO2 discoverable security key", Command: "neo-login login --proxy=host.example.com --auth=passwordless"},
-			{Comment: "Switch to cluster \"two\" using existing valid credentials", Command: "neo-login login two"},
-			{Comment: "Log in with a 2-hour TTL and request an elevated role", Command: "neo-login login --proxy=host.example.com --ttl=120 --request-roles=dba --request-reason=\"incident\""},
-			{Comment: "Export an OpenSSH keypair and certificate to a custom path", Command: "neo-login login --proxy=host.example.com -o ./id_teleport -f openssh"},
+			{Comment: "Use custom HTTPS port 8080 and SSH proxy port 8023", Command: "neo-tsh --proxy=host.example.com:8080,8023 login"},
+			{Comment: "Log in with WebAuthn via Browser MFA (Touch ID, passkeys, or security keys)", Command: "neo-tsh login --proxy=host.example.com --mfa-mode=browser"},
+			{Comment: "Log in passwordless with a FIDO2 discoverable security key", Command: "neo-tsh login --proxy=host.example.com --auth=passwordless"},
+			{Comment: "Initiate stateless headless login (in-memory 1m certs)", Command: "neo-tsh login --headless --proxy=host.example.com --user=alice"},
+			{Comment: "Export an OpenSSH keypair and certificate to a custom path", Command: "neo-tsh login --proxy=host.example.com -o ./id_teleport -f openssh"},
 		},
 		Footer: "Environment variables like $TELEPORT_PROXY, $TELEPORT_USER, and $TELEPORT_HOME are honored automatically.",
 	}
 }
 
+func buildSSHHelp() ui.HelpDoc {
+	return ui.HelpDoc{
+		Brand:   "neo-tsh ssh",
+		Version: "v" + Version,
+		Summary: "Run an interactive shell, execute a remote command, or forward local ports via Teleport ProxySSH.",
+		Usage: []string{
+			"neo-tsh ssh [<flags>] <[user@]host> [<command>...]",
+			"neo-tsh [<flags>] ssh <[user@]host> [<command>...]",
+		},
+		Args: []ui.HelpItem{
+			{Name: "<[user@]host>", Description: "Remote node hostname/UUID and optional OS login (required)."},
+			{Name: "[<command>...]", Description: "Command and arguments to execute remotely (passed verbatim)."},
+		},
+		FlagGroups: groupFlagsFor("ssh"),
+		Notes: []string{
+			"Connects natively over Teleport Proxy's TransportService.ProxySSH ALPN gRPC stream with Host CA certificate verification.",
+			"Interactive sessions support live terminal resize (SIGWINCH), 30s keepalives, and escape sequences (~., ~?, ~~).",
+			"Local port forwarding (-L) binds loopback only (127.0.0.1 / ::1) by default.",
+			"Per-session SSH MFA (TOTP, FIDO2 CTAP2, Browser MFA) and stateless --headless SSH are supported automatically.",
+		},
+		Examples: []ui.HelpExample{
+			{Comment: "Start an interactive shell on node prod-01 as root", Command: "neo-tsh ssh root@prod-01"},
+			{Comment: "Execute a command (flags after host go straight to remote command)", Command: "neo-tsh ssh alice@prod-01 ls -la /var/log"},
+			{Comment: "Force PTY allocation for an interactive command", Command: "neo-tsh ssh -t alice@prod-01 top"},
+			{Comment: "Forward local port 5432 to a remote host without opening a shell", Command: "neo-tsh ssh -N -L 127.0.0.1:5432:127.0.0.1:5432 alice@db-bastion"},
+			{Comment: "Stateless headless SSH without storing any keys on disk", Command: "neo-tsh ssh --headless --proxy=teleport.example.com --user=alice root@prod-01"},
+		},
+	}
+}
+
 func buildLogoutHelp() ui.HelpDoc {
 	return ui.HelpDoc{
-		Brand:   "neo-login logout",
+		Brand:   "neo-tsh logout",
 		Version: "v" + Version,
 		Summary: "Delete stored Teleport cluster certificates, private keys, and active profiles.",
 		Usage: []string{
-			"neo-login logout [<flags>]",
-			"neo-login [<flags>] logout",
+			"neo-tsh logout [<flags>]",
+			"neo-tsh [<flags>] logout",
 		},
-		FlagGroups: groupFlags(false),
+		FlagGroups: groupFlagsFor("logout"),
 		Notes: []string{
 			"Without --proxy, logout removes all stored profiles and credentials under ~/.tsh (or $TELEPORT_HOME).",
 			"With --proxy, logout removes only credentials for that specific proxy and preserves other profiles.",
 			"Any matching Teleport SSH keys loaded in ssh-agent ($SSH_AUTH_SOCK) are also removed.",
 		},
 		Examples: []ui.HelpExample{
-			{Comment: "Log out of all clusters and delete all cached keys", Command: "neo-login logout"},
-			{Comment: "Log out of a single proxy only", Command: "neo-login logout --proxy=localhost:3080"},
+			{Comment: "Log out of all clusters and delete all cached keys", Command: "neo-tsh logout"},
+			{Comment: "Log out of a single proxy only", Command: "neo-tsh logout --proxy=localhost:3080"},
 		},
 	}
 }
 
 func buildHeadlessHelp() ui.HelpDoc {
 	return ui.HelpDoc{
-		Brand:   "neo-login headless",
+		Brand:   "neo-tsh headless",
 		Version: "v" + Version,
 		Summary: "Approve or deny pending headless CLI authentication requests from an authenticated workstation.",
 		Usage: []string{
-			"neo-login headless approve [<flags>] <request-id>",
-			"neo-login headless deny [<flags>] <request-id>",
+			"neo-tsh headless approve [<flags>] <request-id>",
+			"neo-tsh headless deny [<flags>] <request-id>",
 		},
 		Args: []ui.HelpItem{
 			{Name: "<request-id>", Description: "UUID displayed on the remote headless machine."},
 		},
 		Notes: []string{
-			"Requires an active authenticated local-user session (run 'neo-login login' first).",
+			"Requires an active authenticated local-user session (run 'neo-tsh login' first).",
 			"Approving always displays the request ID and remote client IP, asks for confirmation, and requires a fresh WebAuthn security key touch.",
 			"Denying requires no MFA and immediately fails the remote headless login request.",
 		},
 		Examples: []ui.HelpExample{
-			{Comment: "Approve a pending headless login request with your security key", Command: "neo-login headless approve --proxy=teleport.example.com 9d7b4e63-1500-57a1-a55e-dad53840796e"},
-			{Comment: "Deny an unexpected headless login request", Command: "neo-login headless deny 9d7b4e63-1500-57a1-a55e-dad53840796e"},
+			{Comment: "Approve a pending headless login request with your security key", Command: "neo-tsh headless approve --proxy=teleport.example.com 9d7b4e63-1500-57a1-a55e-dad53840796e"},
+			{Comment: "Deny an unexpected headless login request", Command: "neo-tsh headless deny 9d7b4e63-1500-57a1-a55e-dad53840796e"},
 		},
 	}
 }
 
-func groupFlags(includeLoginOnly bool) []ui.HelpFlagGroup {
+func groupFlagsFor(cmd string) []ui.HelpFlagGroup {
 	specs := allFlagSpecs()
 	order := []string{}
 	byGroup := map[string][]ui.HelpFlag{}
 
 	for _, s := range specs {
-		if s.LoginOnly && !includeLoginOnly {
+		if !flagAllowedForCommand(s.Scope, cmd) {
 			continue
 		}
 		if _, exists := byGroup[s.Group]; !exists {

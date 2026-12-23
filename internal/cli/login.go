@@ -82,7 +82,7 @@ func runLogin(ctx context.Context, opts *Options, r *ui.Renderer) error {
 
 	// Header banner
 	fmt.Fprintln(r.Err)
-	fmt.Fprintf(r.Err, "%s %s  %s\n", r.Accent(r.GlyphBrand()), r.Bold("neo-login"), r.Dim(proxyAddr.WebAddr))
+	fmt.Fprintf(r.Err, "%s %s  %s\n", r.Accent(r.GlyphBrand()), r.Bold("neo-tsh"), r.Dim(proxyAddr.WebAddr))
 	if opts.Insecure {
 		r.StepWarn("Insecure TLS mode", "proxy web certificate verification is disabled (--insecure)")
 	}
@@ -668,7 +668,7 @@ func executeHeadlessLogin(
 		{Key: "Request ID", Value: r.Bold(headlessID)},
 		{Key: "User", Value: r.Bold(username)},
 		{Key: "Web UI", Value: r.Cyan(approvalURL)},
-		{Key: "CLI Approve", Value: r.Dim(fmt.Sprintf("neo-login headless approve --proxy=%s %s", proxyAddr.WebAddr, headlessID))},
+		{Key: "CLI Approve", Value: r.Dim(fmt.Sprintf("neo-tsh headless approve --proxy=%s %s", proxyAddr.WebAddr, headlessID))},
 		{Key: "tsh Approve", Value: r.Dim(fmt.Sprintf("tsh headless approve --user=%s --proxy=%s %s", username, proxyAddr.WebAddr, headlessID))},
 	}
 	fmt.Fprintln(r.Err)

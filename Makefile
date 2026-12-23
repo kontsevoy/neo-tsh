@@ -1,5 +1,5 @@
-BINARY     := neo-login
-CMD        := ./cmd/neo-login
+BINARY     := neo-tsh
+CMD        := ./cmd/neo-tsh
 LDFLAGS    := -s -w
 
 TELEPORT_BIN    ?= /tmp/opencode/oss/teleport/teleport
@@ -13,7 +13,7 @@ all: build
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-build: ## Build stripped neo-login binary
+build: ## Build stripped neo-tsh binary
 	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o ./$(BINARY) $(CMD)
 	@ls -lh ./$(BINARY)
 

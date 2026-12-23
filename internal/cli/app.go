@@ -23,7 +23,7 @@ func Run(args []string, in *os.File, out, errOut io.Writer) int {
 
 	opts, err := ParseArgs(args)
 	if err != nil {
-		r.RenderError("Invalid arguments", err.Error(), "Run 'neo-login --help' or 'neo-login login --help' to inspect valid flags.")
+		r.RenderError("Invalid arguments", err.Error(), "Run 'neo-tsh --help' or 'neo-tsh <command> --help' to inspect valid flags.")
 		return 2
 	}
 
@@ -34,7 +34,7 @@ func Run(args []string, in *os.File, out, errOut io.Writer) int {
 	}
 
 	if opts.Command == "version" {
-		fmt.Fprintf(out, "%s %s  %s\n", r.Accent(r.GlyphBrand()), r.Bold("neo-login"), r.Pill("v"+Version))
+		fmt.Fprintf(out, "%s %s  %s\n", r.Accent(r.GlyphBrand()), r.Bold("neo-tsh"), r.Pill("v"+Version))
 		return 0
 	}
 
@@ -46,6 +46,8 @@ func Run(args []string, in *os.File, out, errOut io.Writer) int {
 		err = runLogin(ctx, opts, r)
 	case "logout":
 		err = runLogout(opts, r)
+	case "ssh":
+		err = runSSH(ctx, opts, r)
 	case "headless":
 		err = runHeadlessApprover(ctx, opts, r)
 	default:
@@ -54,6 +56,10 @@ func Run(args []string, in *os.File, out, errOut io.Writer) int {
 	}
 
 	if err != nil {
+		var remoteExit *RemoteExitError
+		if errors.As(err, &remoteExit) {
+			return remoteExit.Code
+		}
 		if errors.Is(err, context.Canceled) {
 			fmt.Fprintf(errOut, "\n  %s %s\n\n", r.YellowBold(r.GlyphWarn()), r.Dim("Cancelled."))
 			return 130

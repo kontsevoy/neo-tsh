@@ -20,7 +20,7 @@ func runHeadlessApprover(ctx context.Context, opts *Options, r *ui.Renderer) err
 	action := strings.ToLower(strings.TrimSpace(opts.HeadlessAction))
 	reqID := strings.TrimSpace(opts.HeadlessRequestID)
 	if (action != "approve" && action != "deny") || reqID == "" {
-		return fmt.Errorf("usage: neo-login headless <approve|deny> [<flags>] <request-id>")
+		return fmt.Errorf("usage: neo-tsh headless <approve|deny> [<flags>] <request-id>")
 	}
 
 	st, err := store.Open("")
@@ -39,7 +39,7 @@ func runHeadlessApprover(ctx context.Context, opts *Options, r *ui.Renderer) err
 
 	sess, err := st.LoadSession(proxyHost, time.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("headless %s requires an active authenticated local session (run 'neo-login login' first): %w", action, err)
+		return fmt.Errorf("headless %s requires an active authenticated local session (run 'neo-tsh login' first): %w", action, err)
 	}
 
 	proxyAddr, err := protocol.ParseProxyAddress(sess.Profile.WebProxyAddr)
@@ -54,7 +54,7 @@ func runHeadlessApprover(ctx context.Context, opts *Options, r *ui.Renderer) err
 	}
 
 	fmt.Fprintln(r.Err)
-	fmt.Fprintf(r.Err, "%s %s  %s\n", r.Accent(r.GlyphBrand()), r.Bold("neo-login headless "+action), r.Dim(proxyAddr.WebAddr))
+	fmt.Fprintf(r.Err, "%s %s  %s\n", r.Accent(r.GlyphBrand()), r.Bold("neo-tsh headless "+action), r.Dim(proxyAddr.WebAddr))
 
 	grpcClient, err := protocol.NewAuthGRPCClient(protocol.AuthGRPCConfig{
 		ProxyWebAddr: proxyAddr.WebAddr,

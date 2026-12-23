@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"golang.org/x/crypto/ssh"
 
 	"neo-tsh/internal/protocol"
 )
@@ -277,6 +278,7 @@ type ActiveSession struct {
 	TLSCertPEM []byte
 	SSHCertRaw []byte
 	HostCAs    [][]byte
+	SSHHostCAs []ssh.PublicKey
 	Paths      *SavedPaths
 }
 
@@ -423,6 +425,8 @@ func (s *Store) LoadSession(proxyHost string, now time.Time) (*ActiveSession, er
 		return nil, fmt.Errorf("missing trusted Host CA certificates for cluster %q", cluster)
 	}
 
+	sshHostCAs := s.loadSSHHostCAs(proxyHost, cluster)
+
 	return &ActiveSession{
 		ProxyHost:  proxyHost,
 		Profile:    prof,
@@ -433,6 +437,7 @@ func (s *Store) LoadSession(proxyHost string, now time.Time) (*ActiveSession, er
 		TLSCertPEM: tlsCertPEM,
 		SSHCertRaw: sshCertRaw,
 		HostCAs:    hostCAs,
+		SSHHostCAs: sshHostCAs,
 		Paths: &SavedPaths{
 			HomeDir:     s.HomeDir,
 			ProfileYAML: filepath.Join(s.HomeDir, proxyHost+".yaml"),
@@ -672,6 +677,41 @@ func knownHostMatchesProxy(line, token string) bool {
 		}
 	}
 	return false
+}
+
+// loadSSHHostCAs parses @cert-authority lines from known_hosts matching proxyHost or cluster.
+func (s *Store) loadSSHHostCAs(proxyHost, cluster string) []ssh.PublicKey {
+	raw, err := os.ReadFile(filepath.Join(s.HomeDir, "known_hosts"))
+	if err != nil {
+		return nil
+	}
+	var keys []ssh.PublicKey
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || !strings.HasPrefix(trimmed, "@cert-authority ") {
+			continue
+		}
+		if !knownHostMatchesProxy(trimmed, proxyHost) && (cluster == "" || !knownHostMatchesProxy(trimmed, cluster)) {
+			continue
+		}
+		// Format: @cert-authority <hosts> <key-type> <base64-key> [comment]
+		fields := strings.Fields(trimmed)
+		if len(fields) < 4 {
+			continue
+		}
+		keyLine := fields[2] + " " + fields[3]
+		pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(keyLine))
+		if err != nil {
+			continue
+		}
+		fp := ssh.FingerprintSHA256(pub)
+		if !seen[fp] {
+			seen[fp] = true
+			keys = append(keys, pub)
+		}
+	}
+	return keys
 }
 
 // buildKnownHostPatterns formats the 3-entry host pattern list expected by official tsh:

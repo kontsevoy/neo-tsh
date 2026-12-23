@@ -282,7 +282,7 @@ func (r *Renderer) highlightExample(cmd string) string {
 			} else {
 				parts[i] = r.Cyan(p)
 			}
-		case p == "login" || p == "logout":
+		case p == "login" || p == "logout" || p == "ssh" || p == "headless":
 			parts[i] = r.CyanBold(p)
 		}
 	}
