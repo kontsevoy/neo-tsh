@@ -1,0 +1,59 @@
+{
+  "timestamp": "2026-12-23T17:12:26Z",
+  "adapter": "/home/ekontsevoy/projects/neo-tsh/client-spec/harness/adapters/tsh_baseline.py",
+  "cluster_name": "local.teleport.test",
+  "tests": {
+    "login": {
+      "pass": true,
+      "detail": "rc=0 time=0.56s"
+    },
+    "list_nodes": {
+      "pass": true,
+      "detail": "rc=0 time=0.138s node_present=True"
+    },
+    "ssh_exec": {
+      "pass": true,
+      "detail": "rc=0 time=0.250s output='harness-ok-1798045943'"
+    },
+    "rbac_deny": {
+      "pass": true,
+      "detail": "rc=1 denied_output=True"
+    },
+    "access_request": {
+      "pass": true,
+      "detail": "create_rc=0 id=01a2a3e3-c7d7-7c00-9473-8b3e629e0860 show_rc=0 list_rc=0 list_visible=True"
+    },
+    "invalid_cert": {
+      "pass": true,
+      "detail": "rc=0 detail=invalid cert rejected:"
+    }
+  },
+  "summary": {
+    "passed": 6,
+    "total": 6,
+    "all_pass": true
+  },
+  "metrics": {
+    "binary": {
+      "path": "/tmp/opencode/oss/teleport/tsh",
+      "exists": true,
+      "original_bytes": 148402456,
+      "stripped_bytes": 148402456,
+      "original_mb": 141.53,
+      "stripped_mb": 141.53,
+      "stripped_with": "strip --strip-debug"
+    },
+    "list_nodes_latency_ms": [
+      139.5,
+      141.2,
+      154.8
+    ],
+    "list_nodes_cold_start_median_ms": 141.2,
+    "version_latency_ms": [
+      300.8,
+      320.9,
+      317.5
+    ],
+    "version_median_ms": 317.5
+  }
+}
