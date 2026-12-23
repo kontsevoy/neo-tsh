@@ -1,0 +1,197 @@
+package store
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"neo-tsh/internal/protocol"
+)
+
+func TestStoreSaveLoadCorruptExportAndLogout(t *testing.T) {
+	tmp := t.TempDir()
+	st, err := Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kp, err := protocol.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	tlsCertPEM, caPEM := makeCertFixture(t, kp, "alice", "local.teleport.test", now.Add(-time.Minute), now.Add(2*time.Hour))
+	sshCertRaw, sshCA := makeSSHCertFixture(t, kp, "alice", now.Add(-time.Minute), now.Add(2*time.Hour))
+
+	resp := &protocol.CLILoginResponse{
+		Username: "alice",
+		Cert:     sshCertRaw,
+		TLSCert:  tlsCertPEM,
+		HostSigners: []protocol.HostSigner{
+			{DomainName: "local.teleport.test", TLSCerts: [][]byte{caPEM}, CheckingKeys: [][]byte{sshCA}},
+		},
+	}
+	validated, err := protocol.ValidateLoginResponse(resp, kp, "alice", "local.teleport.test", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, _ := protocol.ParseProxyAddress("localhost:3080")
+
+	paths, err := st.SaveLogin(SaveLoginInput{
+		Proxy:           proxy,
+		Keys:            kp,
+		Response:        resp,
+		Validated:       validated,
+		SelectedCluster: "local.teleport.test",
+		AuthConnector:   "local",
+	})
+	if err != nil {
+		t.Fatalf("SaveLogin failed: %v", err)
+	}
+
+	// Verify 0600 permissions on private keys.
+	for _, p := range []string{paths.SSHKey, paths.TLSKey} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat %s: %v", p, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("expected 0600 on %s, got %o", p, fi.Mode().Perm())
+		}
+	}
+
+	// Load valid session.
+	sess, err := st.LoadSession("localhost", now)
+	if err != nil {
+		t.Fatalf("LoadSession failed: %v", err)
+	}
+	if sess.Profile.Username != "alice" || sess.Profile.Cluster != "local.teleport.test" {
+		t.Fatalf("unexpected profile: %+v", sess.Profile)
+	}
+
+	// Export identities (openssh + kubernetes) and check overwrite protection.
+	outSSH := filepath.Join(tmp, "exported-id")
+	files, err := ExportIdentity(ExportOptions{
+		OutPath:     outSSH,
+		Format:      "openssh",
+		Proxy:       proxy,
+		Cluster:     "local.teleport.test",
+		Keys:        kp,
+		TLSCertPEM:  tlsCertPEM,
+		SSHCertRaw:  sshCertRaw,
+		HostSigners: resp.HostSigners,
+	})
+	if err != nil || len(files) != 3 {
+		t.Fatalf("ExportIdentity(openssh) failed: files=%v err=%v", files, err)
+	}
+	if _, err := ExportIdentity(ExportOptions{OutPath: outSSH, Format: "openssh", Keys: kp}); err == nil {
+		t.Fatal("expected overwrite protection error when --overwrite=false")
+	}
+
+	outKube := filepath.Join(tmp, "kubeconfig")
+	if _, err := ExportIdentity(ExportOptions{
+		OutPath:     outKube,
+		Format:      "kubernetes",
+		Proxy:       proxy,
+		Cluster:     "local.teleport.test",
+		KubeCluster: "prod-k8s",
+		Keys:        kp,
+		TLSCertPEM:  tlsCertPEM,
+		HostSigners: resp.HostSigners,
+	}); err != nil {
+		t.Fatalf("ExportIdentity(kubernetes) failed: %v", err)
+	}
+	kb, _ := os.ReadFile(outKube)
+	if !strings.Contains(string(kb), "kube-teleport-proxy-alpn.localhost") {
+		t.Fatalf("kubeconfig missing expected tls-server-name:\n%s", string(kb))
+	}
+
+	// Corrupt TLS cert -> LoadSession MUST fail closed.
+	if err := os.WriteFile(paths.TLSCert, []byte("CORRUPTED-CERT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LoadSession("localhost", now); err == nil {
+		t.Fatal("expected LoadSession to reject corrupted TLS certificate")
+	}
+
+	// Logout clears profile + keys + known_hosts.
+	res, err := st.Logout("", "")
+	if err != nil {
+		t.Fatalf("Logout failed: %v", err)
+	}
+	if len(res.Removed) != 1 || res.Removed[0].ProxyHost != "localhost" {
+		t.Fatalf("unexpected logout result: %+v", res)
+	}
+	if _, err := os.Stat(paths.TLSKey); !os.IsNotExist(err) {
+		t.Fatal("expected TLS private key to be removed after logout")
+	}
+
+	// Second logout is cleanly idempotent.
+	res2, err := st.Logout("", "")
+	if err != nil || len(res2.Removed) != 0 {
+		t.Fatalf("expected idempotent empty logout, got res=%+v err=%v", res2, err)
+	}
+}
+
+func makeCertFixture(t *testing.T, kp *protocol.KeyPair, user, cluster string, nb, na time.Time) ([]byte, []byte) {
+	t.Helper()
+	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: cluster, Organization: []string{cluster}},
+		NotBefore:             nb,
+		NotAfter:              na.Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	caDER, _ := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	caCert, _ := x509.ParseCertificate(caDER)
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+
+	uTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject: pkix.Name{
+			CommonName:    user,
+			Organization:  []string{"dev-ssh"},
+			StreetAddress: []string{cluster},
+			ExtraNames: []pkix.AttributeTypeAndValue{
+				{Type: asn1.ObjectIdentifier{1, 3, 9999, 1, 7}, Value: cluster},
+			},
+		},
+		NotBefore:             nb,
+		NotAfter:              na,
+		BasicConstraintsValid: true,
+	}
+	uDER, _ := x509.CreateCertificate(rand.Reader, uTmpl, caCert, kp.TLSPublicKey, caKey)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: uDER}), caPEM
+}
+
+func makeSSHCertFixture(t *testing.T, kp *protocol.KeyPair, user string, va, vb time.Time) ([]byte, []byte) {
+	t.Helper()
+	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caSigner, _ := ssh.NewSignerFromKey(caKey)
+	cert := &ssh.Certificate{
+		Key:             kp.SSHPublicKey,
+		Serial:          1,
+		CertType:        ssh.UserCert,
+		KeyId:           user,
+		ValidPrincipals: []string{"root"},
+		ValidAfter:      uint64(va.Unix()),
+		ValidBefore:     uint64(vb.Unix()),
+	}
+	_ = cert.SignCert(rand.Reader, caSigner)
+	return ssh.MarshalAuthorizedKey(cert), ssh.MarshalAuthorizedKey(caSigner.PublicKey())
+}
