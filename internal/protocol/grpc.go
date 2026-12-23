@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -820,4 +821,285 @@ func encodeSessionMFAResponsePB(totpCode string, webauthnResp *WebAuthnAssertion
 		return mfa.buf, nil
 	}
 	return nil, fmt.Errorf("empty MFA response")
+}
+
+// NodeInfo represents an SSH node returned by proto.AuthService/ListUnifiedResources (spec §5.3).
+type NodeInfo struct {
+	UUID            string            `json:"uuid" yaml:"uuid"`
+	Hostname        string            `json:"hostname" yaml:"hostname"`
+	Addr            string            `json:"addr,omitempty" yaml:"addr,omitempty"`
+	PublicAddrs     []string          `json:"public_addrs,omitempty" yaml:"public_addrs,omitempty"`
+	UseTunnel       bool              `json:"use_tunnel,omitempty" yaml:"use_tunnel,omitempty"`
+	Version         string            `json:"version,omitempty" yaml:"version,omitempty"`
+	Labels          map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
+	DynamicLabels   map[string]string `json:"dynamic_labels,omitempty" yaml:"dynamic_labels,omitempty"`
+	Logins          []string          `json:"logins,omitempty" yaml:"logins,omitempty"`
+	RequiresRequest bool              `json:"requires_request,omitempty" yaml:"requires_request,omitempty"`
+	Cluster         string            `json:"cluster,omitempty" yaml:"cluster,omitempty"`
+}
+
+// AllLabels returns merged static and dynamic labels (dynamic labels override static if duplicated).
+func (n NodeInfo) AllLabels() map[string]string {
+	if len(n.Labels) == 0 && len(n.DynamicLabels) == 0 {
+		return nil
+	}
+	merged := make(map[string]string, len(n.Labels)+len(n.DynamicLabels))
+	for k, v := range n.Labels {
+		merged[k] = v
+	}
+	for k, v := range n.DynamicLabels {
+		merged[k] = v
+	}
+	return merged
+}
+
+// ListNodesOptions configures proto.AuthService/ListUnifiedResources for kind "node" (spec §5.3).
+type ListNodesOptions struct {
+	Labels              map[string]string
+	SearchKeywords      []string
+	PredicateExpression string
+	IncludeLogins       bool
+	IncludeRequestable  bool
+	Limit               int32 // page size (defaults to 1000; halves on ResourceExhausted)
+}
+
+// ListNodes queries /proto.AuthService/ListUnifiedResources for kind "node",
+// paginating through all pages with StartKey/NextKey and deduplicating by node UUID.
+func (c *AuthGRPCClient) ListNodes(ctx context.Context, opts ListNodesOptions) ([]NodeInfo, error) {
+	limit := opts.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+
+	var all []NodeInfo
+	seen := make(map[string]bool)
+	startKey := ""
+
+	for {
+		var req pbEncoder
+		req.appendString(1, "node") // Kinds = field 1
+		req.appendInt32(2, limit)   // Limit = field 2
+		req.appendString(3, startKey)
+
+		// Labels = field 4 (map<string,string> wire encoding: repeated message {key=1, val=2})
+		if len(opts.Labels) > 0 {
+			keys := make([]string, 0, len(opts.Labels))
+			for k := range opts.Labels {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				var entry pbEncoder
+				entry.appendString(1, k)
+				entry.appendString(2, opts.Labels[k])
+				req.appendMessage(4, entry.buf)
+			}
+		}
+
+		req.appendString(5, opts.PredicateExpression)
+		for _, kw := range opts.SearchKeywords {
+			if kw = strings.TrimSpace(kw); kw != "" {
+				req.appendString(6, kw)
+			}
+		}
+
+		// SortBy = field 7: sort by hostname/name ascending
+		var sortBy pbEncoder
+		sortBy.appendString(2, "name")
+		req.appendMessage(7, sortBy.buf)
+
+		req.appendBool(12, opts.IncludeLogins)
+		req.appendBool(14, opts.IncludeRequestable)
+
+		raw, err := c.invokeUnary(ctx, "/proto.AuthService/ListUnifiedResources", req.buf)
+		if err != nil {
+			// Spec §5.3: halve limit on ResourceExhausted (code 8) and retry page.
+			if ge, ok := err.(*GRPCError); ok && ge.Code == 8 && limit > 10 {
+				limit /= 2
+				continue
+			}
+			return nil, err
+		}
+
+		pageNodes, nextKey, err := decodeListUnifiedNodesResponse(raw, c.clusterName)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range pageNodes {
+			key := n.UUID
+			if key == "" {
+				key = n.Hostname + "|" + n.Addr
+			}
+			if !seen[key] {
+				seen[key] = true
+				all = append(all, n)
+			}
+		}
+
+		if nextKey == "" {
+			break
+		}
+		startKey = nextKey
+	}
+
+	sort.Slice(all, func(i, j int) bool {
+		hi := strings.ToLower(all[i].Hostname)
+		hj := strings.ToLower(all[j].Hostname)
+		if hi != hj {
+			return hi < hj
+		}
+		return all[i].UUID < all[j].UUID
+	})
+
+	return all, nil
+}
+
+func decodeListUnifiedNodesResponse(data []byte, cluster string) ([]NodeInfo, string, error) {
+	fields, err := decodePBFields(data)
+	if err != nil {
+		return nil, "", fmt.Errorf("decode ListUnifiedResourcesResponse: %w", err)
+	}
+	var nodes []NodeInfo
+	var nextKey string
+	for _, f := range fields {
+		switch f.Num {
+		case 1: // Resources (PaginatedResource)
+			node, ok, err := decodePaginatedNode(f.Bytes, cluster)
+			if err != nil {
+				return nil, "", err
+			}
+			if ok {
+				nodes = append(nodes, node)
+			}
+		case 2: // NextKey
+			nextKey = string(f.Bytes)
+		}
+	}
+	return nodes, nextKey, nil
+}
+
+func decodePaginatedNode(data []byte, cluster string) (NodeInfo, bool, error) {
+	fields, err := decodePBFields(data)
+	if err != nil {
+		return NodeInfo{}, false, err
+	}
+	var node NodeInfo
+	node.Cluster = cluster
+	hasNode := false
+
+	for _, f := range fields {
+		switch f.Num {
+		case 3: // Node (types.ServerV2)
+			hasNode = true
+			if err := decodeServerV2(f.Bytes, &node); err != nil {
+				return NodeInfo{}, false, err
+			}
+		case 13: // Logins
+			node.Logins = append(node.Logins, string(f.Bytes))
+		case 14: // RequiresRequest
+			node.RequiresRequest = f.Varint != 0
+		}
+	}
+	return node, hasNode, nil
+}
+
+func decodeServerV2(data []byte, out *NodeInfo) error {
+	fields, err := decodePBFields(data)
+	if err != nil {
+		return err
+	}
+	for _, f := range fields {
+		switch f.Num {
+		case 4: // Metadata { Name=1, Labels=5 map<string,string> }
+			mfields, err := decodePBFields(f.Bytes)
+			if err != nil {
+				return err
+			}
+			for _, mf := range mfields {
+				switch mf.Num {
+				case 1:
+					out.UUID = string(mf.Bytes)
+				case 5:
+					k, v := decodePBMapStringString(mf.Bytes)
+					if k != "" {
+						if out.Labels == nil {
+							out.Labels = make(map[string]string)
+						}
+						out.Labels[k] = v
+					}
+				}
+			}
+		case 5: // Spec (ServerSpecV2: Addr=1, Hostname=3, CmdLabels=4, UseTunnel=6, Version=7, public_addrs=13)
+			sfields, err := decodePBFields(f.Bytes)
+			if err != nil {
+				return err
+			}
+			for _, sf := range sfields {
+				switch sf.Num {
+				case 1:
+					out.Addr = string(sf.Bytes)
+				case 3:
+					out.Hostname = string(sf.Bytes)
+				case 4: // CmdLabels map<string, CommandLabelV2{Result=3}>
+					k, res := decodePBCmdLabelEntry(sf.Bytes)
+					if k != "" {
+						if out.DynamicLabels == nil {
+							out.DynamicLabels = make(map[string]string)
+						}
+						out.DynamicLabels[k] = res
+					}
+				case 6:
+					out.UseTunnel = sf.Varint != 0
+				case 7:
+					out.Version = string(sf.Bytes)
+				case 13:
+					out.PublicAddrs = append(out.PublicAddrs, string(sf.Bytes))
+				}
+			}
+		}
+	}
+	if out.Hostname == "" {
+		out.Hostname = out.UUID
+	}
+	return nil
+}
+
+func decodePBMapStringString(data []byte) (string, string) {
+	fields, err := decodePBFields(data)
+	if err != nil {
+		return "", ""
+	}
+	var k, v string
+	for _, f := range fields {
+		switch f.Num {
+		case 1:
+			k = string(f.Bytes)
+		case 2:
+			v = string(f.Bytes)
+		}
+	}
+	return k, v
+}
+
+func decodePBCmdLabelEntry(data []byte) (string, string) {
+	fields, err := decodePBFields(data)
+	if err != nil {
+		return "", ""
+	}
+	var k, result string
+	for _, f := range fields {
+		switch f.Num {
+		case 1:
+			k = string(f.Bytes)
+		case 2: // CommandLabelV2 { Period=1, Command=2, Result=3 }
+			if cf, err := decodePBFields(f.Bytes); err == nil {
+				for _, sub := range cf {
+					if sub.Num == 3 {
+						result = string(sub.Bytes)
+					}
+				}
+			}
+		}
+	}
+	return k, result
 }

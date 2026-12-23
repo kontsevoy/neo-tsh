@@ -85,6 +85,13 @@ type Options struct {
 	StatusFormat     string
 	StatusClientOnly bool
 
+	// LS-only flags
+	LSFormat string
+	LSSearch string
+	LSQuery  string
+	LSAll    bool
+	LSLabels string
+
 	// Positional arguments
 	Cluster           string   // login [<cluster>] or ssh -c/--cluster
 	SSHTarget         string   // ssh <[user@]host>
@@ -108,7 +115,9 @@ const (
 	scopeLoginOnly
 	scopeSSHOnly
 	scopeStatusOnly
-	scopeLoginOrStatus
+	scopeLSOnly
+	scopeLoginStatusLS
+	scopeSSHOrLS
 )
 
 type flagSpec struct {
@@ -143,6 +152,7 @@ func defaultOptions() *Options {
 		PIVSlot:               os.Getenv("TELEPORT_PIV_SLOT"),
 		Format:                "file",
 		StatusFormat:          "text",
+		LSFormat:              "text",
 		RequestMode:           envOrDefault("TELEPORT_REQUEST_MODE", "resource"),
 		NoResume:              parseEnvBool("TELEPORT_NO_RESUME"),
 	}
@@ -276,7 +286,7 @@ func allFlagSpecs() []flagSpec {
 			Short:       "c",
 			Long:        "cluster",
 			Kind:        flagString,
-			Scope:       scopeSSHOnly,
+			Scope:       scopeSSHOrLS,
 			ValueHint:   "CLUSTER",
 			Description: "Specify the Teleport cluster to connect to.",
 			Set:         func(o *Options, v string, _ bool) error { o.Cluster = v; return nil },
@@ -486,6 +496,55 @@ func allFlagSpecs() []flagSpec {
 			Negatable:   true,
 			Description: "Permit re-authentication on a failed command.",
 			Set:         func(o *Options, _ string, b bool) error { o.Relogin = b; return nil },
+		},
+
+		// --- Listing & Filtering ---
+		{
+			Group:       "Listing & Filtering",
+			Short:       "f",
+			Long:        "format",
+			Kind:        flagString,
+			Scope:       scopeLSOnly,
+			ValueHint:   "FORMAT",
+			Default:     "text",
+			Description: "Output format: text, json, yaml, or names.",
+			Set: func(o *Options, v string, _ bool) error {
+				switch strings.ToLower(v) {
+				case "text", "json", "yaml", "names":
+					o.LSFormat = strings.ToLower(v)
+					return nil
+				default:
+					return fmt.Errorf("invalid --format %q for ls (expected one of: text, json, yaml, names)", v)
+				}
+			},
+		},
+		{
+			Group:       "Listing & Filtering",
+			Long:        "search",
+			Kind:        flagString,
+			Scope:       scopeLSOnly,
+			ValueHint:   "KEYWORDS",
+			Description: "Comma-separated search keywords or quoted phrases (e.g. foo,\"web prod\").",
+			Set:         func(o *Options, v string, _ bool) error { o.LSSearch = v; return nil },
+		},
+		{
+			Group:       "Listing & Filtering",
+			Long:        "query",
+			Kind:        flagString,
+			Scope:       scopeLSOnly,
+			ValueHint:   "EXPR",
+			Description: "Predicate filter expression (e.g. 'labels[\"env\"] == \"prod\"').",
+			Set:         func(o *Options, v string, _ bool) error { o.LSQuery = v; return nil },
+		},
+		{
+			Group:       "Listing & Filtering",
+			Short:       "R",
+			Long:        "all",
+			Kind:        flagBool,
+			Scope:       scopeLSOnly,
+			Negatable:   true,
+			Description: "List nodes across all stored valid proxy profiles.",
+			Set:         func(o *Options, _ string, b bool) error { o.LSAll = b; return nil },
 		},
 
 		// --- Status Options ---
@@ -716,9 +775,9 @@ func allFlagSpecs() []flagSpec {
 			Short:       "v",
 			Long:        "verbose",
 			Kind:        flagBool,
-			Scope:       scopeLoginOrStatus,
+			Scope:       scopeLoginStatusLS,
 			Negatable:   true,
-			Description: "Show extended certificate, OID, and storage path details.",
+			Description: "Show extended details (certificate OIDs/paths, or node UUIDs & logins).",
 			Set:         func(o *Options, _ string, b bool) error { o.Verbose = b; return nil },
 		},
 		{
@@ -1039,11 +1098,11 @@ func ParseArgs(args []string) (*Options, error) {
 		// Positional token: first non-flag selects subcommand if not yet set.
 		if opts.Command == "" {
 			switch arg {
-			case "login", "logout", "ssh", "status", "headless", "version", "help":
+			case "login", "logout", "ssh", "status", "ls", "headless", "version", "help":
 				opts.Command = arg
 				continue
 			default:
-				return nil, fmt.Errorf("unknown command %q (expected 'login', 'logout', 'ssh', 'status', or 'headless'; run with --help)", arg)
+				return nil, fmt.Errorf("unknown command %q (expected 'login', 'logout', 'ssh', 'status', 'ls', or 'headless'; run with --help)", arg)
 			}
 		}
 
@@ -1059,7 +1118,7 @@ func ParseArgs(args []string) (*Options, error) {
 		opts.Command = ""
 		if len(positionals) > 0 {
 			switch positionals[0] {
-			case "login", "logout", "ssh", "status", "headless":
+			case "login", "logout", "ssh", "status", "ls", "headless":
 				opts.Command = positionals[0]
 			}
 		}
@@ -1098,6 +1157,13 @@ func ParseArgs(args []string) (*Options, error) {
 		if len(positionals) > 0 {
 			return nil, fmt.Errorf("'status' does not take positional arguments (got %q)", positionals[0])
 		}
+	case "ls":
+		if len(positionals) > 1 {
+			return nil, fmt.Errorf("unexpected extra arguments for 'ls': %s (expected optional comma-separated <labels>)", strings.Join(positionals[1:], " "))
+		}
+		if len(positionals) == 1 {
+			opts.LSLabels = positionals[0]
+		}
 	case "ssh":
 		if len(positionals) == 0 {
 			return nil, fmt.Errorf("'ssh' requires a target <[user@]host> (run 'neo-tsh ssh --help')")
@@ -1131,8 +1197,12 @@ func flagAllowedForCommand(scope flagScope, cmd string) bool {
 		return cmd == "" || cmd == "ssh"
 	case scopeStatusOnly:
 		return cmd == "" || cmd == "status"
-	case scopeLoginOrStatus:
-		return cmd == "" || cmd == "login" || cmd == "status"
+	case scopeLSOnly:
+		return cmd == "" || cmd == "ls"
+	case scopeLoginStatusLS:
+		return cmd == "" || cmd == "login" || cmd == "status" || cmd == "ls"
+	case scopeSSHOrLS:
+		return cmd == "" || cmd == "ssh" || cmd == "ls"
 	default:
 		return false
 	}
@@ -1209,7 +1279,7 @@ func (e *UnsupportedError) Error() string {
 	return fmt.Sprintf("%s is not supported: %s", e.Feature, e.Reason)
 }
 
-// BuildHelpDoc generates structured HelpDoc for root, login, logout, ssh, status, or headless.
+// BuildHelpDoc generates structured HelpDoc for root, login, logout, ssh, status, ls, or headless.
 func BuildHelpDoc(command string) ui.HelpDoc {
 	switch command {
 	case "login":
@@ -1220,6 +1290,8 @@ func BuildHelpDoc(command string) ui.HelpDoc {
 		return buildSSHHelp()
 	case "status":
 		return buildStatusHelp()
+	case "ls":
+		return buildLSHelp()
 	case "headless":
 		return buildHeadlessHelp()
 	default:
@@ -1235,6 +1307,7 @@ func buildRootHelp() ui.HelpDoc {
 		Usage: []string{
 			"neo-tsh login [<flags>] [<cluster>]",
 			"neo-tsh status [<flags>]",
+			"neo-tsh ls [<flags>] [<labels>]",
 			"neo-tsh ssh [<flags>] <[user@]host> [<command>...]",
 			"neo-tsh logout [<flags>]",
 			"neo-tsh headless <approve|deny> [<flags>] <request-id>",
@@ -1242,6 +1315,7 @@ func buildRootHelp() ui.HelpDoc {
 		Commands: []ui.HelpItem{
 			{Name: "login", Description: "Log in to a Teleport cluster and retrieve short-lived SSH & TLS certificates."},
 			{Name: "status", Description: "Display active proxy profiles, roles, logins, and retrieved certificates."},
+			{Name: "ls", Description: "List and search remote SSH nodes in the cluster."},
 			{Name: "ssh", Description: "Run an interactive shell, execute commands, or forward ports over Teleport ProxySSH."},
 			{Name: "logout", Description: "Delete stored cluster certificates, keys, and active profiles."},
 			{Name: "headless", Description: "Approve or deny pending headless CLI login requests via WebAuthn MFA."},
@@ -1319,6 +1393,34 @@ func buildSSHHelp() ui.HelpDoc {
 			{Comment: "Force PTY allocation for an interactive command", Command: "neo-tsh ssh -t alice@prod-01 top"},
 			{Comment: "Forward local port 5432 to a remote host without opening a shell", Command: "neo-tsh ssh -N -L 127.0.0.1:5432:127.0.0.1:5432 alice@db-bastion"},
 			{Comment: "Stateless headless SSH without storing any keys on disk", Command: "neo-tsh ssh --headless --proxy=teleport.example.com --user=alice root@prod-01"},
+		},
+	}
+}
+
+func buildLSHelp() ui.HelpDoc {
+	return ui.HelpDoc{
+		Brand:   "neo-tsh ls",
+		Version: "v" + Version,
+		Summary: "List and search remote SSH nodes across your Teleport cluster.",
+		Usage: []string{
+			"neo-tsh ls [<flags>] [<labels>]",
+			"neo-tsh [<flags>] ls [<labels>]",
+		},
+		Args: []ui.HelpItem{
+			{Name: "[<labels>]", Description: "Comma-separated label filters (e.g. env=prod,role=web)."},
+		},
+		FlagGroups: groupFlagsFor("ls"),
+		Notes: []string{
+			"Queries proto.AuthService/ListUnifiedResources over Cluster-CA mTLS with automatic pagination.",
+			"Only nodes permitted by your Teleport roles are returned.",
+			"Use -v to include node UUIDs and allowed SSH logins, or -f names/json/yaml for scripting.",
+		},
+		Examples: []ui.HelpExample{
+			{Comment: "List all accessible SSH nodes in a clean table", Command: "neo-tsh ls"},
+			{Comment: "Filter nodes by labels", Command: "neo-tsh ls env=prod,region=us-east-1"},
+			{Comment: "Fuzzy search by keyword or predicate query", Command: "neo-tsh ls --search=web,api --query='labels[\"env\"] == \"prod\"'"},
+			{Comment: "Show node UUIDs and allowed SSH logins", Command: "neo-tsh ls -v"},
+			{Comment: "Output bare hostnames (great for scripts)", Command: "neo-tsh ls -f names"},
 		},
 	}
 }

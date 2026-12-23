@@ -50,6 +50,8 @@ func Run(args []string, in *os.File, out, errOut io.Writer) int {
 		err = runSSH(ctx, opts, r)
 	case "status":
 		err = runStatus(opts, r)
+	case "ls":
+		err = runLS(ctx, opts, r)
 	case "headless":
 		err = runHeadlessApprover(ctx, opts, r)
 	default:

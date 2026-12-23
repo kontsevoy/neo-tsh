@@ -150,7 +150,7 @@ func TestParseArgsSSHAndRemoteCommandPassThrough(t *testing.T) {
 }
 
 func TestHelpRenderingPlainAndColor(t *testing.T) {
-	for _, cmd := range []string{"", "login", "logout", "ssh", "status", "headless"} {
+	for _, cmd := range []string{"", "login", "logout", "ssh", "status", "ls", "headless"} {
 		var buf bytes.Buffer
 		r := &ui.Renderer{Out: &buf, Err: &buf, Color: false, UTF8: true, Width: 86}
 		r.RenderHelp(&buf, BuildHelpDoc(cmd))
