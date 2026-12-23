@@ -451,6 +451,88 @@ func (s *Store) LoadSession(proxyHost string, now time.Time) (*ActiveSession, er
 	}, nil
 }
 
+// ProfileInspection describes the full state of a stored profile (valid, expired, or invalid).
+type ProfileInspection struct {
+	ProxyHost string
+	Active    bool
+	Valid     bool
+	Expired   bool
+	Err       error
+	Profile   *Profile
+	X509      *protocol.ParsedX509Identity
+	SSH       *protocol.ParsedSSHCert
+	Paths     *SavedPaths
+}
+
+// InspectProfile inspects a stored profile without failing early on expiry so status
+// can still show who was logged in and when the session expired.
+func (s *Store) InspectProfile(proxyHost string, activeName string, now time.Time) *ProfileInspection {
+	out := &ProfileInspection{
+		ProxyHost: proxyHost,
+		Active:    proxyHost == activeName,
+	}
+
+	sess, err := s.LoadSession(proxyHost, now)
+	if err == nil {
+		out.Valid = true
+		out.Profile = sess.Profile
+		out.X509 = sess.X509
+		out.SSH = sess.SSH
+		out.Paths = sess.Paths
+		return out
+	}
+
+	out.Err = err
+	prof, profErr := s.LoadProfile(proxyHost)
+	if profErr != nil {
+		return out
+	}
+	out.Profile = prof
+
+	keysDir := filepath.Join(s.HomeDir, "keys", proxyHost)
+	tlsCertPath := filepath.Join(keysDir, prof.Username+".crt")
+	if _, statErr := os.Stat(tlsCertPath); errors.Is(statErr, os.ErrNotExist) {
+		legacy := filepath.Join(keysDir, prof.Username+"-x509.pem")
+		if _, statErr2 := os.Stat(legacy); statErr2 == nil {
+			tlsCertPath = legacy
+		}
+	}
+	if certPEM, readErr := os.ReadFile(tlsCertPath); readErr == nil {
+		if x509ID, parseErr := protocol.ParseX509UserCert(certPEM); parseErr == nil {
+			out.X509 = x509ID
+			if !now.Add(protocol.CertExpiryBuffer).Before(x509ID.NotAfter) {
+				out.Expired = true
+			}
+		}
+	}
+
+	cluster := prof.Cluster
+	if cluster == "" && out.X509 != nil {
+		cluster = out.X509.TeleportCluster
+	}
+	sshCertPath := filepath.Join(keysDir, prof.Username+"-ssh", cluster+"-cert.pub")
+	if sshRaw, readErr := os.ReadFile(sshCertPath); readErr == nil {
+		if parsed, parseErr := protocol.ParseSSHUserCert(sshRaw); parseErr == nil {
+			out.SSH = parsed
+			if !now.Add(protocol.CertExpiryBuffer).Before(parsed.ValidBefore) {
+				out.Expired = true
+			}
+		}
+	}
+
+	out.Paths = &SavedPaths{
+		HomeDir:     s.HomeDir,
+		ProfileYAML: filepath.Join(s.HomeDir, proxyHost+".yaml"),
+		SSHKey:      filepath.Join(keysDir, prof.Username),
+		TLSKey:      filepath.Join(keysDir, prof.Username+".key"),
+		TLSCert:     tlsCertPath,
+		SSHCert:     sshCertPath,
+		KnownHosts:  filepath.Join(s.HomeDir, "known_hosts"),
+		CAPath:      filepath.Join(keysDir, "cas", cluster+".pem"),
+	}
+	return out
+}
+
 // RemovedProfile describes one profile/user cleared during Logout.
 type RemovedProfile struct {
 	ProxyHost string

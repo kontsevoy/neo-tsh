@@ -1140,6 +1140,7 @@ type sessionSummary struct {
 	Verbose        bool
 	Reused         bool
 	Headless       bool
+	Inactive       bool
 }
 
 func renderSessionSummary(r *ui.Renderer, s sessionSummary) {
@@ -1249,14 +1250,18 @@ func renderSessionSummary(r *ui.Renderer, s sessionSummary) {
 	}
 
 	title := r.GlyphOK() + " Logged in"
+	titleColor := r.GreenBold
 	if s.Headless {
 		title = r.GlyphOK() + " Headless session approved (ephemeral)"
+	} else if s.Inactive {
+		title = "Stored profile (inactive)"
+		titleColor = r.Dim
 	} else if s.Reused {
 		title = r.GlyphOK() + " Active session"
 	}
 
 	fmt.Fprintln(r.Out)
-	r.RenderBox(r.Out, title, r.GreenBold, r.Border, r.RenderKVLines(rows))
+	r.RenderBox(r.Out, title, titleColor, r.Border, r.RenderKVLines(rows))
 	fmt.Fprintln(r.Out)
 }
 

@@ -81,6 +81,10 @@ type Options struct {
 	Relogin           bool     // --relogin
 	ForkAfterAuth     bool     // -f (unsupported in v1)
 
+	// Status-only flags
+	StatusFormat     string
+	StatusClientOnly bool
+
 	// Positional arguments
 	Cluster           string   // login [<cluster>] or ssh -c/--cluster
 	SSHTarget         string   // ssh <[user@]host>
@@ -103,6 +107,8 @@ const (
 	scopeGlobal flagScope = iota
 	scopeLoginOnly
 	scopeSSHOnly
+	scopeStatusOnly
+	scopeLoginOrStatus
 )
 
 type flagSpec struct {
@@ -136,6 +142,7 @@ func defaultOptions() *Options {
 		MLock:                 envOrDefault("TELEPORT_MLOCK_MODE", "auto"),
 		PIVSlot:               os.Getenv("TELEPORT_PIV_SLOT"),
 		Format:                "file",
+		StatusFormat:          "text",
 		RequestMode:           envOrDefault("TELEPORT_REQUEST_MODE", "resource"),
 		NoResume:              parseEnvBool("TELEPORT_NO_RESUME"),
 	}
@@ -481,6 +488,36 @@ func allFlagSpecs() []flagSpec {
 			Set:         func(o *Options, _ string, b bool) error { o.Relogin = b; return nil },
 		},
 
+		// --- Status Options ---
+		{
+			Group:       "Status Options",
+			Short:       "f",
+			Long:        "format",
+			Kind:        flagString,
+			Scope:       scopeStatusOnly,
+			ValueHint:   "FORMAT",
+			Default:     "text",
+			Description: "Output format: text, json, or yaml.",
+			Set: func(o *Options, v string, _ bool) error {
+				switch strings.ToLower(v) {
+				case "text", "json", "yaml":
+					o.StatusFormat = strings.ToLower(v)
+					return nil
+				default:
+					return fmt.Errorf("invalid --format %q for status (expected one of: text, json, yaml)", v)
+				}
+			},
+		},
+		{
+			Group:       "Status Options",
+			Long:        "client",
+			Kind:        flagBool,
+			Scope:       scopeStatusOnly,
+			Negatable:   true,
+			Description: "Show client information only (no server connection required).",
+			Set:         func(o *Options, _ string, b bool) error { o.StatusClientOnly = b; return nil },
+		},
+
 		// --- Output & Keys ---
 		{
 			Group:       "Output & Keys",
@@ -679,7 +716,7 @@ func allFlagSpecs() []flagSpec {
 			Short:       "v",
 			Long:        "verbose",
 			Kind:        flagBool,
-			Scope:       scopeLoginOnly,
+			Scope:       scopeLoginOrStatus,
 			Negatable:   true,
 			Description: "Show extended certificate, OID, and storage path details.",
 			Set:         func(o *Options, _ string, b bool) error { o.Verbose = b; return nil },
@@ -1002,11 +1039,11 @@ func ParseArgs(args []string) (*Options, error) {
 		// Positional token: first non-flag selects subcommand if not yet set.
 		if opts.Command == "" {
 			switch arg {
-			case "login", "logout", "ssh", "headless", "version", "help":
+			case "login", "logout", "ssh", "status", "headless", "version", "help":
 				opts.Command = arg
 				continue
 			default:
-				return nil, fmt.Errorf("unknown command %q (expected 'login', 'logout', 'ssh', or 'headless'; run with --help)", arg)
+				return nil, fmt.Errorf("unknown command %q (expected 'login', 'logout', 'ssh', 'status', or 'headless'; run with --help)", arg)
 			}
 		}
 
@@ -1022,7 +1059,7 @@ func ParseArgs(args []string) (*Options, error) {
 		opts.Command = ""
 		if len(positionals) > 0 {
 			switch positionals[0] {
-			case "login", "logout", "ssh", "headless":
+			case "login", "logout", "ssh", "status", "headless":
 				opts.Command = positionals[0]
 			}
 		}
@@ -1057,6 +1094,10 @@ func ParseArgs(args []string) (*Options, error) {
 		if len(positionals) > 0 {
 			return nil, fmt.Errorf("'logout' does not take positional arguments (got %q)", positionals[0])
 		}
+	case "status":
+		if len(positionals) > 0 {
+			return nil, fmt.Errorf("'status' does not take positional arguments (got %q)", positionals[0])
+		}
 	case "ssh":
 		if len(positionals) == 0 {
 			return nil, fmt.Errorf("'ssh' requires a target <[user@]host> (run 'neo-tsh ssh --help')")
@@ -1088,6 +1129,10 @@ func flagAllowedForCommand(scope flagScope, cmd string) bool {
 		return cmd == "" || cmd == "login"
 	case scopeSSHOnly:
 		return cmd == "" || cmd == "ssh"
+	case scopeStatusOnly:
+		return cmd == "" || cmd == "status"
+	case scopeLoginOrStatus:
+		return cmd == "" || cmd == "login" || cmd == "status"
 	default:
 		return false
 	}
@@ -1164,7 +1209,7 @@ func (e *UnsupportedError) Error() string {
 	return fmt.Sprintf("%s is not supported: %s", e.Feature, e.Reason)
 }
 
-// BuildHelpDoc generates structured HelpDoc for root, login, logout, ssh, or headless.
+// BuildHelpDoc generates structured HelpDoc for root, login, logout, ssh, status, or headless.
 func BuildHelpDoc(command string) ui.HelpDoc {
 	switch command {
 	case "login":
@@ -1173,6 +1218,8 @@ func BuildHelpDoc(command string) ui.HelpDoc {
 		return buildLogoutHelp()
 	case "ssh":
 		return buildSSHHelp()
+	case "status":
+		return buildStatusHelp()
 	case "headless":
 		return buildHeadlessHelp()
 	default:
@@ -1187,12 +1234,14 @@ func buildRootHelp() ui.HelpDoc {
 		Summary: "A fast, minimal Teleport CLI with native SSH, WebAuthn/CTAP2, Browser MFA, and ~/.tsh compatibility.",
 		Usage: []string{
 			"neo-tsh login [<flags>] [<cluster>]",
+			"neo-tsh status [<flags>]",
 			"neo-tsh ssh [<flags>] <[user@]host> [<command>...]",
 			"neo-tsh logout [<flags>]",
 			"neo-tsh headless <approve|deny> [<flags>] <request-id>",
 		},
 		Commands: []ui.HelpItem{
 			{Name: "login", Description: "Log in to a Teleport cluster and retrieve short-lived SSH & TLS certificates."},
+			{Name: "status", Description: "Display active proxy profiles, roles, logins, and retrieved certificates."},
 			{Name: "ssh", Description: "Run an interactive shell, execute commands, or forward ports over Teleport ProxySSH."},
 			{Name: "logout", Description: "Delete stored cluster certificates, keys, and active profiles."},
 			{Name: "headless", Description: "Approve or deny pending headless CLI login requests via WebAuthn MFA."},
@@ -1270,6 +1319,29 @@ func buildSSHHelp() ui.HelpDoc {
 			{Comment: "Force PTY allocation for an interactive command", Command: "neo-tsh ssh -t alice@prod-01 top"},
 			{Comment: "Forward local port 5432 to a remote host without opening a shell", Command: "neo-tsh ssh -N -L 127.0.0.1:5432:127.0.0.1:5432 alice@db-bastion"},
 			{Comment: "Stateless headless SSH without storing any keys on disk", Command: "neo-tsh ssh --headless --proxy=teleport.example.com --user=alice root@prod-01"},
+		},
+	}
+}
+
+func buildStatusHelp() ui.HelpDoc {
+	return ui.HelpDoc{
+		Brand:   "neo-tsh status",
+		Version: "v" + Version,
+		Summary: "Display the list of stored proxy profiles and retrieved session certificates.",
+		Usage: []string{
+			"neo-tsh status [<flags>]",
+			"neo-tsh [<flags>] status",
+		},
+		FlagGroups: groupFlagsFor("status"),
+		Notes: []string{
+			"Reads local profiles and certificates from ~/.tsh (or $TELEPORT_HOME) without contacting the cluster.",
+			"Exits 0 when the active session is valid, and exits 1 when logged out, expired, or invalid.",
+			"Use -f json or -f yaml for machine-readable output.",
+		},
+		Examples: []ui.HelpExample{
+			{Comment: "Show current session status card", Command: "neo-tsh status"},
+			{Comment: "Show extended certificate, OID, and file path details", Command: "neo-tsh status -v"},
+			{Comment: "Output active and stored profiles as JSON", Command: "neo-tsh status -f json"},
 		},
 	}
 }
