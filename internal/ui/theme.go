@@ -13,20 +13,59 @@ import (
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
-// Renderer provides adaptive, accessible terminal styling and layout helpers.
-type Renderer struct {
-	Out       io.Writer
-	Err       io.Writer
-	In        *os.File
-	Color     bool
-	TrueColor bool
-	IsTTYOut  bool
-	IsTTYErr  bool
-	UTF8      bool
-	Width     int
+// Palette defines the strict 4-color semantic color set (excluding default terminal foreground).
+// Every color represents one consistent semantic role:
+//   1. Primary — brand glyph, subcommands, CLI flags, URLs, prompts, spinners
+//   2. Success — completed steps, active/logged-in status, healthy cert validity
+//   3. Tip     — tips/hints, warnings, argument value placeholders, unsupported badges
+//   4. Error   — failures, error callout borders & titles
+type Palette struct {
+	Primary24, Primary16 string
+	Success24, Success16 string
+	Tip24, Tip16         string
+	Error24, Error16     string
 }
 
-// NewRenderer detects terminal capabilities from stdio and environment variables.
+// DarkPalette is tuned for high legibility on dark terminal backgrounds.
+var DarkPalette = Palette{
+	Primary24: "38;2;56;189;248",  // Sky Cyan (#38BDF8)
+	Primary16: "36",               // ANSI Cyan
+	Success24: "38;2;52;211;153",  // Emerald (#34D399)
+	Success16: "32",               // ANSI Green
+	Tip24:     "38;2;251;191;36",  // Amber (#FBBF24)
+	Tip16:     "33",               // ANSI Yellow
+	Error24:   "38;2;251;113;133", // Coral Red (#FB7185)
+	Error16:   "31",               // ANSI Red
+}
+
+// LightPalette is tuned for strong contrast on light terminal backgrounds.
+var LightPalette = Palette{
+	Primary24: "38;2;3;105;161", // Deep Cobalt (#0369A1)
+	Primary16: "34",             // ANSI Blue
+	Success24: "38;2;4;120;87",  // Forest Green (#047857)
+	Success16: "32",             // ANSI Green
+	Tip24:     "38;2;180;83;9",  // Deep Ochre (#B45309)
+	Tip16:     "33",             // ANSI Yellow/Brown
+	Error24:   "38;2;190;18;60", // Deep Crimson (#BE123C)
+	Error16:   "31",             // ANSI Red
+}
+
+// Renderer provides adaptive, accessible terminal styling and layout helpers.
+type Renderer struct {
+	Out        io.Writer
+	Err        io.Writer
+	In         *os.File
+	Color      bool
+	TrueColor  bool
+	Background Background
+	Palette    Palette
+	IsTTYOut   bool
+	IsTTYErr   bool
+	UTF8       bool
+	Width      int
+}
+
+// NewRenderer detects terminal capabilities and background brightness from stdio and env.
 func NewRenderer(in *os.File, out, errOut io.Writer) *Renderer {
 	isTTYOut := isFileTTY(out)
 	isTTYErr := isFileTTY(errOut)
@@ -47,19 +86,27 @@ func NewRenderer(in *os.File, out, errOut io.Writer) *Renderer {
 		strings.Contains(termEnv, "ghostty") ||
 		strings.Contains(termEnv, "alacritty"))
 
-	width := detectWidth(out, errOut)
-	utf8OK := detectUTF8()
+	bg := BackgroundDark
+	if color {
+		bg = DetectBackground(in, out, errOut)
+	}
+	pal := DarkPalette
+	if bg == BackgroundLight {
+		pal = LightPalette
+	}
 
 	return &Renderer{
-		Out:       out,
-		Err:       errOut,
-		In:        in,
-		Color:     color,
-		TrueColor: trueColor,
-		IsTTYOut:  isTTYOut,
-		IsTTYErr:  isTTYErr,
-		UTF8:      utf8OK,
-		Width:     width,
+		Out:        out,
+		Err:        errOut,
+		In:         in,
+		Color:      color,
+		TrueColor:  trueColor,
+		Background: bg,
+		Palette:    pal,
+		IsTTYOut:   isTTYOut,
+		IsTTYErr:   isTTYErr,
+		UTF8:       detectUTF8(),
+		Width:      detectWidth(out, errOut),
 	}
 }
 
@@ -97,16 +144,31 @@ func detectUTF8() bool {
 	return true
 }
 
-// Color primitives (TrueColor with clean ANSI 16-color fallback).
-func (r *Renderer) wrap(code24, code16, text string) string {
+func (r *Renderer) palette() Palette {
+	if r.Palette.Primary24 == "" {
+		if r.Background == BackgroundLight {
+			return LightPalette
+		}
+		return DarkPalette
+	}
+	return r.Palette
+}
+
+func (r *Renderer) colorize(code24, code16 string, bold bool, text string) string {
 	if !r.Color || text == "" {
 		return text
 	}
+	c := code16
 	if r.TrueColor {
-		return "\x1b[" + code24 + "m" + text + "\x1b[0m"
+		c = code24
 	}
-	return "\x1b[" + code16 + "m" + text + "\x1b[0m"
+	if bold {
+		return "\x1b[1;" + c + "m" + text + "\x1b[0m"
+	}
+	return "\x1b[" + c + "m" + text + "\x1b[0m"
 }
+
+// --- Default terminal foreground attributes (0 palette colors used) ---
 
 func (r *Renderer) Bold(s string) string {
 	if !r.Color || s == "" {
@@ -115,79 +177,90 @@ func (r *Renderer) Bold(s string) string {
 	return "\x1b[1m" + s + "\x1b[0m"
 }
 
+// Dim uses ANSI faint (\x1b[2m) on the terminal's own default foreground color,
+// adapting cleanly to both dark and light backgrounds without consuming a palette color.
 func (r *Renderer) Dim(s string) string {
-	return r.wrap("38;2;128;139;158", "2", s)
+	if !r.Color || s == "" {
+		return s
+	}
+	return "\x1b[2m" + s + "\x1b[0m"
 }
 
-func (r *Renderer) Accent(s string) string {
-	return r.wrap("1;38;2;124;111;247", "1;35", s)
-}
-
-func (r *Renderer) Cyan(s string) string {
-	return r.wrap("38;2;56;189;248", "36", s)
-}
-
-func (r *Renderer) CyanBold(s string) string {
-	return r.wrap("1;38;2;56;189;248", "1;36", s)
-}
-
-func (r *Renderer) Green(s string) string {
-	return r.wrap("38;2;52;211;153", "32", s)
-}
-
-func (r *Renderer) GreenBold(s string) string {
-	return r.wrap("1;38;2;52;211;153", "1;32", s)
-}
-
-func (r *Renderer) Yellow(s string) string {
-	return r.wrap("38;2;251;191;36", "33", s)
-}
-
-func (r *Renderer) YellowBold(s string) string {
-	return r.wrap("1;38;2;251;191;36", "1;33", s)
-}
-
-func (r *Renderer) Red(s string) string {
-	return r.wrap("38;2;251;113;133", "31", s)
-}
-
-func (r *Renderer) RedBold(s string) string {
-	return r.wrap("1;38;2;251;113;133", "1;31", s)
-}
-
+// Border uses ANSI faint on default text for hairline box borders and dividers.
 func (r *Renderer) Border(s string) string {
-	return r.wrap("38;2;88;101;122", "90", s)
+	return r.Dim(s)
 }
 
+// --- Strict 4-color semantic methods ---
+
+// 1. Primary: brand glyph, subcommands, CLI flags, URLs, prompts, spinners.
+func (r *Renderer) Primary(s string) string {
+	p := r.palette()
+	return r.colorize(p.Primary24, p.Primary16, false, s)
+}
+
+func (r *Renderer) PrimaryBold(s string) string {
+	p := r.palette()
+	return r.colorize(p.Primary24, p.Primary16, true, s)
+}
+
+// 2. Success: completed steps, active/logged-in titles, healthy validity.
+func (r *Renderer) Success(s string) string {
+	p := r.palette()
+	return r.colorize(p.Success24, p.Success16, false, s)
+}
+
+func (r *Renderer) SuccessBold(s string) string {
+	p := r.palette()
+	return r.colorize(p.Success24, p.Success16, true, s)
+}
+
+// 3. Tip / Warning: tips/hints, warnings, value placeholders, expiring TTL, unsupported badges.
+func (r *Renderer) Tip(s string) string {
+	p := r.palette()
+	return r.colorize(p.Tip24, p.Tip16, false, s)
+}
+
+func (r *Renderer) TipBold(s string) string {
+	p := r.palette()
+	return r.colorize(p.Tip24, p.Tip16, true, s)
+}
+
+// 4. Error: failures, error titles & borders.
+func (r *Renderer) Error(s string) string {
+	p := r.palette()
+	return r.colorize(p.Error24, p.Error16, false, s)
+}
+
+func (r *Renderer) ErrorBold(s string) string {
+	p := r.palette()
+	return r.colorize(p.Error24, p.Error16, true, s)
+}
+
+// Pill renders a clean bracketed badge using default foreground + faint brackets (0 extra colors).
 func (r *Renderer) Pill(s string) string {
 	if !r.Color {
 		return "[" + s + "]"
 	}
-	if r.TrueColor {
-		return "\x1b[38;2;226;232;240;48;2;51;65;85m " + s + " \x1b[0m"
-	}
-	return "\x1b[1;36m[" + s + "]\x1b[0m"
+	return r.Dim("[") + r.Bold(s) + r.Dim("]")
 }
 
-func (r *Renderer) AccentPill(s string) string {
-	if !r.Color {
-		return "[" + s + "]"
-	}
-	if r.TrueColor {
-		return "\x1b[1;38;2;255;255;255;48;2;99;102;241m " + s + " \x1b[0m"
-	}
-	return "\x1b[1;35m[" + s + "]\x1b[0m"
-}
-
+// WarnPill renders a compact Tip-colored tag like "(unsupported in v1)".
 func (r *Renderer) WarnPill(s string) string {
-	if !r.Color {
-		return "(" + s + ")"
-	}
-	if r.TrueColor {
-		return "\x1b[38;2;251;191;36m(" + s + ")\x1b[0m"
-	}
-	return "\x1b[33m(" + s + ")\x1b[0m"
+	return r.Tip("(" + s + ")")
 }
+
+// Compatibility aliases mapped strictly onto the 4 semantic colors so all existing
+// call sites stay within the 4-color budget.
+func (r *Renderer) Accent(s string) string    { return r.PrimaryBold(s) }
+func (r *Renderer) Cyan(s string) string      { return r.Primary(s) }
+func (r *Renderer) CyanBold(s string) string  { return r.PrimaryBold(s) }
+func (r *Renderer) Green(s string) string     { return r.Success(s) }
+func (r *Renderer) GreenBold(s string) string { return r.SuccessBold(s) }
+func (r *Renderer) Yellow(s string) string    { return r.Tip(s) }
+func (r *Renderer) YellowBold(s string) string { return r.TipBold(s) }
+func (r *Renderer) Red(s string) string       { return r.Error(s) }
+func (r *Renderer) RedBold(s string) string   { return r.ErrorBold(s) }
 
 // Glyphs adapt cleanly to UTF-8 vs ASCII environments.
 func (r *Renderer) GlyphBrand() string {

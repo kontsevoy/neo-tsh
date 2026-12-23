@@ -91,7 +91,7 @@ func (r *Renderer) RenderHelp(w io.Writer, doc HelpDoc) {
 			}
 		}
 		for _, a := range doc.Args {
-			fmt.Fprintf(w, "  %s  %s\n", r.Accent(PadRight(a.Name, colW)), a.Description)
+			fmt.Fprintf(w, "  %s  %s\n", r.TipBold(PadRight(a.Name, colW)), a.Description)
 		}
 	}
 
@@ -234,21 +234,21 @@ func flagPlainSignature(f HelpFlag) string {
 func (r *Renderer) flagStyledSignature(f HelpFlag) string {
 	var b strings.Builder
 	if f.Short != "" {
-		b.WriteString(r.Cyan("-" + f.Short))
+		b.WriteString(r.Primary("-" + f.Short))
 		b.WriteString(r.Dim(", "))
 	} else {
 		b.WriteString("    ")
 	}
 	if f.Negatable {
-		b.WriteString(r.Cyan("--"))
+		b.WriteString(r.Primary("--"))
 		b.WriteString(r.Dim("[no-]"))
-		b.WriteString(r.Cyan(f.Long))
+		b.WriteString(r.Primary(f.Long))
 	} else {
-		b.WriteString(r.Cyan("--" + f.Long))
+		b.WriteString(r.Primary("--" + f.Long))
 	}
 	if f.ValueHint != "" {
 		b.WriteString(r.Dim("="))
-		b.WriteString(r.Accent(f.ValueHint))
+		b.WriteString(r.Tip(f.ValueHint))
 	}
 	return b.String()
 }
@@ -260,11 +260,11 @@ func (r *Renderer) highlightUsage(u string) string {
 		case i == 0:
 			parts[i] = r.Bold(p)
 		case strings.HasPrefix(p, "<") || strings.HasPrefix(p, "[<"):
-			parts[i] = r.Accent(p)
+			parts[i] = r.Tip(p)
 		case strings.HasPrefix(p, "["):
 			parts[i] = r.Dim(p)
 		default:
-			parts[i] = r.CyanBold(p)
+			parts[i] = r.PrimaryBold(p)
 		}
 	}
 	return strings.Join(parts, " ")

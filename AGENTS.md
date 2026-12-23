@@ -21,6 +21,20 @@ to fix it. It must point to `../neo-ds/client-spec/`
 - Report spec gaps; never guess silently.
 - Keep all experiment outputs in the workspace.
 
+## User interface
+The focus of this rewrite is UX. I want the output to be beautiful: well-formatted output 
+for --help and everything else.
+
+But let's make sure not to use more than 4 different colors, not counting the default
+text color.
+
+The choice of colors must be intelligent, each of the 4 must represent something consistent,
+like errors, tips, flags, etc. 
+
+There should be two sets of colors: one for terminals with dark background, and another
+for terminals with a light background, to make sure readability doesn't suffer. The current
+background color must be detected at startup, default to dark if that's not possible.
+
 ## Design considerations
 
 Begin by building a small reusable protocol core. The core would handle tasks such as 

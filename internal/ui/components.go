@@ -240,14 +240,14 @@ func (r *Renderer) RenderError(title, message, hint string) {
 		wrapped := WrapText(hint, maxLine-6)
 		for i, l := range wrapped {
 			if i == 0 {
-				lines = append(lines, r.CyanBold("Hint:")+" "+r.Dim(l))
+				lines = append(lines, r.TipBold("Hint:")+" "+r.Dim(l))
 			} else {
 				lines = append(lines, "      "+r.Dim(l))
 			}
 		}
 	}
 	fmt.Fprintln(r.Err)
-	r.RenderBox(r.Err, r.GlyphErr()+" "+title, r.RedBold, r.Red, lines)
+	r.RenderBox(r.Err, r.GlyphErr()+" "+title, r.ErrorBold, r.Error, lines)
 }
 
 // Spinner animates a Braille progress indicator on TTY stderr, degrading cleanly on non-TTY.
