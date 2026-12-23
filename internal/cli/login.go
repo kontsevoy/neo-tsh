@@ -8,7 +8,6 @@ import (
 	"os/user"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"neo-tsh/internal/fido2"
@@ -183,7 +182,7 @@ func runLogin(ctx context.Context, opts *Options, r *ui.Renderer) error {
 	// Step 2: Generate ephemeral CSPRNG SSH + TLS keypairs locally.
 	// In headless mode, lock memory (best-effort unless --mlock=off) and zero keys on exit.
 	if authType == "headless" && strings.EqualFold(opts.MLock, "auto") {
-		_ = syscall.Mlockall(syscall.MCL_CURRENT | syscall.MCL_FUTURE)
+		_ = lockProcessMemory()
 	}
 	keys, err := protocol.GenerateKeyPair()
 	if err != nil {
@@ -1314,10 +1313,10 @@ func applyMLock(mode string, r *ui.Renderer) error {
 	case "", "off", "auto":
 		return nil
 	case "best_effort":
-		_ = syscall.Mlockall(syscall.MCL_CURRENT | syscall.MCL_FUTURE)
+		_ = lockProcessMemory()
 		return nil
 	case "strict":
-		if err := syscall.Mlockall(syscall.MCL_CURRENT | syscall.MCL_FUTURE); err != nil {
+		if err := lockProcessMemory(); err != nil {
 			return fmt.Errorf("failed to lock process memory (--mlock=strict): %w", err)
 		}
 		r.StepOK("Memory locked", "mlockall active (--mlock=strict)")

@@ -38,13 +38,13 @@ type hidChannel struct {
 }
 
 func openHIDChannel(info DeviceInfo) (*hidChannel, error) {
-	f, err := os.OpenFile(info.Path, os.O_RDWR, 0)
+	rw, err := openHIDDevice(info)
 	if err != nil {
 		return nil, err
 	}
-	ch, err := newHIDChannel(info, f)
+	ch, err := newHIDChannel(info, rw)
 	if err != nil {
-		f.Close()
+		rw.Close()
 		return nil, err
 	}
 	return ch, nil
