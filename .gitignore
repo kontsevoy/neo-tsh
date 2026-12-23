@@ -1,3 +1,4 @@
-./client-spec
+client-spec
 ./baseline-report.json  
-./neo-login
+neo-login
+

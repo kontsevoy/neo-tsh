@@ -145,6 +145,124 @@ func TestStoreSaveLoadCorruptExportAndLogout(t *testing.T) {
 	}
 }
 
+func TestKnownHostsFormatAndPermissions(t *testing.T) {
+	// 1. Proxy hostname == cluster name MUST keep all 3 entries without deduplication.
+	if got := buildKnownHostPatterns("kontsevoy.teleport.sh", "kontsevoy.teleport.sh"); got != "kontsevoy.teleport.sh,kontsevoy.teleport.sh,*.kontsevoy.teleport.sh" {
+		t.Fatalf("buildKnownHostPatterns(equal) = %q, want 3-entry non-deduplicated pattern", got)
+	}
+	// 2. Proxy hostname != cluster name produces <proxy>,<cluster>,*.<cluster>.
+	if got := buildKnownHostPatterns("localhost", "local.teleport.test"); got != "localhost,local.teleport.test,*.local.teleport.test" {
+		t.Fatalf("buildKnownHostPatterns(differ) = %q", got)
+	}
+
+	// 3. End-to-end SaveLogin + ExportIdentity verification for both equal and differing hosts.
+	cases := []struct {
+		name        string
+		proxyAddr   string
+		cluster     string
+		wantPattern string
+	}{
+		{
+			name:        "proxy_equals_cluster",
+			proxyAddr:   "kontsevoy.teleport.sh:443",
+			cluster:     "kontsevoy.teleport.sh",
+			wantPattern: "kontsevoy.teleport.sh,kontsevoy.teleport.sh,*.kontsevoy.teleport.sh",
+		},
+		{
+			name:        "proxy_differs_from_cluster",
+			proxyAddr:   "localhost:3080",
+			cluster:     "local.teleport.test",
+			wantPattern: "localhost,local.teleport.test,*.local.teleport.test",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			st, err := Open(tmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kp, err := protocol.GenerateKeyPair()
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			tlsCertPEM, caPEM := makeCertFixture(t, kp, "alice", tc.cluster, now.Add(-time.Minute), now.Add(time.Hour))
+			sshCertRaw, sshCA := makeSSHCertFixture(t, kp, "alice", now.Add(-time.Minute), now.Add(time.Hour))
+
+			resp := &protocol.CLILoginResponse{
+				Username: "alice",
+				Cert:     sshCertRaw,
+				TLSCert:  tlsCertPEM,
+				HostSigners: []protocol.HostSigner{
+					{DomainName: tc.cluster, TLSCerts: [][]byte{caPEM}, CheckingKeys: [][]byte{sshCA}},
+				},
+			}
+			validated, err := protocol.ValidateLoginResponse(resp, kp, "alice", tc.cluster, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxy, err := protocol.ParseProxyAddress(tc.proxyAddr)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			paths, err := st.SaveLogin(SaveLoginInput{
+				Proxy:           proxy,
+				Keys:            kp,
+				Response:        resp,
+				Validated:       validated,
+				SelectedCluster: tc.cluster,
+				AuthConnector:   "local",
+			})
+			if err != nil {
+				t.Fatalf("SaveLogin: %v", err)
+			}
+
+			// Verify known_hosts mode is 0600 (matching official tsh).
+			fi, err := os.Stat(paths.KnownHosts)
+			if err != nil {
+				t.Fatalf("stat known_hosts: %v", err)
+			}
+			if fi.Mode().Perm() != 0o600 {
+				t.Fatalf("known_hosts mode = %o, want 0600", fi.Mode().Perm())
+			}
+
+			khBytes, err := os.ReadFile(paths.KnownHosts)
+			if err != nil {
+				t.Fatalf("read known_hosts: %v", err)
+			}
+			wantPrefix := "@cert-authority " + tc.wantPattern + " "
+			if !strings.HasPrefix(string(khBytes), wantPrefix) || !strings.Contains(string(khBytes), " type=host\n") {
+				t.Fatalf("unexpected known_hosts content:\n%s\nwant prefix %q", string(khBytes), wantPrefix)
+			}
+
+			// Also verify identity file export writes the same 3-entry @cert-authority line.
+			outFile := filepath.Join(tmp, "identity")
+			if _, err := ExportIdentity(ExportOptions{
+				OutPath:     outFile,
+				Format:      "file",
+				Proxy:       proxy,
+				Cluster:     tc.cluster,
+				Keys:        kp,
+				TLSCertPEM:  tlsCertPEM,
+				SSHCertRaw:  sshCertRaw,
+				HostSigners: resp.HostSigners,
+			}); err != nil {
+				t.Fatalf("ExportIdentity(file): %v", err)
+			}
+			idBytes, err := os.ReadFile(outFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(idBytes), wantPrefix) {
+				t.Fatalf("exported identity missing %q:\n%s", wantPrefix, string(idBytes))
+			}
+		})
+	}
+}
+
 func makeCertFixture(t *testing.T, kp *protocol.KeyPair, user, cluster string, nb, na time.Time) ([]byte, []byte) {
 	t.Helper()
 	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

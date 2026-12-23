@@ -621,7 +621,7 @@ func (s *Store) upsertKnownHosts(proxyHost string, newLines []string) error {
 			}
 		}
 		content := strings.Join(final, "\n") + "\n"
-		return writeFileAtomic(khPath, []byte(content), pubFilePerms)
+		return writeFileAtomic(khPath, []byte(content), keyFilePerms)
 	})
 }
 
@@ -654,7 +654,7 @@ func (s *Store) removeKnownHostsForProxy(proxyHost, cluster string) error {
 			_ = os.Remove(khPath)
 			return nil
 		}
-		return writeFileAtomic(khPath, []byte(strings.Join(kept, "\n")+"\n"), pubFilePerms)
+		return writeFileAtomic(khPath, []byte(strings.Join(kept, "\n")+"\n"), keyFilePerms)
 	})
 }
 
@@ -674,19 +674,16 @@ func knownHostMatchesProxy(line, token string) bool {
 	return false
 }
 
+// buildKnownHostPatterns formats the 3-entry host pattern list expected by official tsh:
+// <proxyHost>,<cluster>,*.<cluster>. Do NOT deduplicate proxyHost and cluster when equal;
+// tsh parses the host list positionally and fails SSH host verification without all 3 entries.
 func buildKnownHostPatterns(proxyHost, cluster string) string {
 	var parts []string
-	seen := map[string]bool{}
-	add := func(s string) {
-		if s != "" && !seen[s] {
-			seen[s] = true
-			parts = append(parts, s)
-		}
+	if proxyHost != "" {
+		parts = append(parts, proxyHost)
 	}
-	add(proxyHost)
-	add(cluster)
 	if cluster != "" {
-		add("*." + cluster)
+		parts = append(parts, cluster, "*."+cluster)
 	}
 	return strings.Join(parts, ",")
 }
