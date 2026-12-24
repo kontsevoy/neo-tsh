@@ -1324,8 +1324,7 @@ func buildRootHelp() ui.HelpDoc {
 		},
 		Notes: []string{
 			"Global flags (--proxy, --user, --insecure, etc.) may be placed before or after the subcommand.",
-			"Credentials are stored in ~/.tsh (or $TELEPORT_HOME) in full tsh-compatible format with 0600 key permissions.",
-			"TLS routing (proxy_listener_mode: multiplex) is required; legacy separate-port clusters fail closed.",
+			"Certificates are stored in ~/.tsh (or $TELEPORT_HOME) using open format with 0600 key permissions.",
 		},
 		Examples: []ui.HelpExample{
 			{Comment: "Log in to a cluster (auto TOTP / FIDO2 CTAP2 / Browser MFA / SSO)", Command: "neo-tsh login --proxy=teleport.example.com --user=alice"},
