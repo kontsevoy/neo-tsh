@@ -112,11 +112,11 @@ func TestStrictFourColorBudget(t *testing.T) {
 			}))
 			r.RenderError("Auth failed", "invalid credentials", "Check password and OTP.")
 
-			// Extract distinct foreground color codes (stripping leading bold "1;" and ignoring reset "0", bold "1", dim "2").
+			// Extract distinct foreground color codes (stripping leading bold "1;" and ignoring reset "0", bold "1").
 			colors := map[string]bool{}
 			for _, m := range sgrRe.FindAllStringSubmatch(buf.String(), -1) {
 				code := m[1]
-				if code == "0" || code == "1" || code == "2" {
+				if code == "0" || code == "1" {
 					continue
 				}
 				code = strings.TrimPrefix(code, "1;")
@@ -126,7 +126,14 @@ func TestStrictFourColorBudget(t *testing.T) {
 				t.Fatalf("exceeded 4-color budget (%d colors used): %v", len(colors), colors)
 			}
 			if len(colors) != 4 {
-				t.Fatalf("expected all 4 semantic colors to be exercised, got %d: %v", len(colors), colors)
+				t.Fatalf("expected all 4 palette colors to be exercised, got %d: %v", len(colors), colors)
+			}
+			if tc.trueColor {
+				for _, want := range []string{tc.pal.Error24, tc.pal.Warning24, tc.pal.Tip24, tc.pal.Comment24} {
+					if !colors[want] {
+						t.Fatalf("expected exact examples/terminal-colors.sh color %q in output, got %v", want, colors)
+					}
+				}
 			}
 		})
 	}

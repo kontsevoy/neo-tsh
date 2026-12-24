@@ -91,7 +91,7 @@ func (r *Renderer) RenderHelp(w io.Writer, doc HelpDoc) {
 			}
 		}
 		for _, a := range doc.Args {
-			fmt.Fprintf(w, "  %s  %s\n", r.TipBold(PadRight(a.Name, colW)), a.Description)
+			fmt.Fprintf(w, "  %s  %s\n", r.WarningBold(PadRight(a.Name, colW)), a.Description)
 		}
 	}
 
@@ -247,8 +247,8 @@ func (r *Renderer) flagStyledSignature(f HelpFlag) string {
 		b.WriteString(r.Primary("--" + f.Long))
 	}
 	if f.ValueHint != "" {
-		b.WriteString(r.Dim("="))
-		b.WriteString(r.Tip(f.ValueHint))
+		b.WriteString(r.Comment("="))
+		b.WriteString(r.Warning(f.ValueHint))
 	}
 	return b.String()
 }
@@ -260,11 +260,11 @@ func (r *Renderer) highlightUsage(u string) string {
 		case i == 0:
 			parts[i] = r.Bold(p)
 		case strings.HasPrefix(p, "<") || strings.HasPrefix(p, "[<"):
-			parts[i] = r.Tip(p)
+			parts[i] = r.Warning(p)
 		case strings.HasPrefix(p, "["):
-			parts[i] = r.Dim(p)
+			parts[i] = r.Comment(p)
 		default:
-			parts[i] = r.PrimaryBold(p)
+			parts[i] = r.TipBold(p)
 		}
 	}
 	return strings.Join(parts, " ")

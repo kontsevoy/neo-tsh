@@ -63,8 +63,14 @@ func TestLSRenderingTableAndEmptyState(t *testing.T) {
 				UUID:     "node-uuid-1",
 				Hostname: "prod-web-01",
 				Addr:     "10.0.1.12:3022",
-				Labels:   map[string]string{"env": "prod", "region": "us-east-1", "role": "frontend", "tier": "edge"},
-				Logins:   []string{"root", "ubuntu", "-teleport-internal-join"},
+				Labels: map[string]string{
+					"env":                           "prod",
+					"aws/account":                   "123456",
+					"teleport.internal/resource-id": "abc",
+					"teleport.dev/origin":           "dynamic",
+					"teleport.hidden/secret":        "xyz",
+				},
+				Logins: []string{"root", "ubuntu", "-teleport-internal-join"},
 			},
 			{
 				UUID:      "node-uuid-2",
@@ -81,13 +87,31 @@ func TestLSRenderingTableAndEmptyState(t *testing.T) {
 	if !strings.Contains(out, "prod-web-01") || !strings.Contains(out, "db-primary") || !strings.Contains(out, "tunnel") || !strings.Contains(out, "2 nodes") {
 		t.Fatalf("unexpected default table output:\n%s", out)
 	}
+	// Non-verbose output MUST hide teleport.{dev,hidden,internal}/ labels while preserving plain & other namespaced labels.
+	for _, hidden := range []string{"teleport.internal/", "teleport.dev/", "teleport.hidden/"} {
+		if strings.Contains(out, hidden) {
+			t.Fatalf("default ls table leaked internal label %q:\n%s", hidden, out)
+		}
+	}
+	if !strings.Contains(out, "aws/account") || !strings.Contains(out, "env") {
+		t.Fatalf("default ls table missing expected user/namespaced labels:\n%s", out)
+	}
+	// Verify plain label ("env") sorts before namespaced label ("aws/account").
+	if strings.Index(out, "env") > strings.Index(out, "aws/account") {
+		t.Fatalf("expected plain label 'env' before namespaced label 'aws/account':\n%s", out)
+	}
 
-	// Verbose view includes UUIDs and logins
+	// Verbose view includes UUIDs, logins, AND teleport.{dev,hidden,internal}/ labels grouped last.
 	buf.Reset()
 	renderClusterNodes(r, res, true, "labels: env=prod")
 	vout := buf.String()
 	if !strings.Contains(vout, "node-uuid-1") || !strings.Contains(vout, "ubuntu") || strings.Contains(vout, "-teleport-internal-join") {
 		t.Fatalf("unexpected verbose table output:\n%s", vout)
+	}
+	for _, shown := range []string{"teleport.internal/resource-id=abc", "teleport.dev/origin=dynamic", "teleport.hidden/secret=xyz"} {
+		if !strings.Contains(vout, shown) {
+			t.Fatalf("verbose ls output missing internal label %q:\n%s", shown, vout)
+		}
 	}
 
 	// Empty state renders clean card

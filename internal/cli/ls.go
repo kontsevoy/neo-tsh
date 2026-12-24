@@ -247,9 +247,9 @@ func renderClusterNodes(r *ui.Renderer, res lsClusterResult, verbose bool, filte
 			}
 			lines = append(lines, "  "+strings.Join(metaParts, "  "+r.Dim(r.GlyphDot())+" "))
 
-			// Line 3+: Clean wrapped labels
+			// Line 3+: Clean wrapped labels (verbose includes teleport.{dev,hidden,internal}/ labels grouped last)
 			if merged := n.AllLabels(); len(merged) > 0 {
-				for _, l := range formatLabelsWrapped(r, merged, innerW-4) {
+				for _, l := range formatLabelsWrapped(r, merged, innerW-4, true) {
 					lines = append(lines, "  "+l)
 				}
 			}
@@ -286,7 +286,7 @@ func renderClusterNodes(r *ui.Renderer, res lsClusterResult, verbose bool, filte
 		rows = append(rows, [][]string{
 			{formatNodeNameCell(r, n)},
 			{formatNodeAddrCell(r, n)},
-			formatLabelsWrapped(r, n.AllLabels(), labelWrapWidth),
+			formatLabelsWrapped(r, n.AllLabels(), labelWrapWidth, false),
 		})
 	}
 	r.RenderTable(r.Out, cols, rows)
@@ -296,7 +296,7 @@ func renderClusterNodes(r *ui.Renderer, res lsClusterResult, verbose bool, filte
 func formatNodeNameCell(r *ui.Renderer, n protocol.NodeInfo) string {
 	name := r.PrimaryBold(n.Hostname)
 	if n.RequiresRequest {
-		name += " " + r.Tip(r.GlyphWarn()+" request")
+		name += " " + r.Warning(r.GlyphWarn()+" request")
 	}
 	return name
 }
@@ -321,26 +321,56 @@ func formatNodeAddrCell(r *ui.Renderer, n protocol.NodeInfo) string {
 	return r.Dim("—")
 }
 
-// formatLabelsWrapped packs sorted key=value labels across clean continuation lines
-// without ever splitting mid-label, styling key= as Dim and value in default foreground.
-func formatLabelsWrapped(r *ui.Renderer, labels map[string]string, maxWidth int) []string {
-	if len(labels) == 0 {
+func isTeleportInternalLabel(key string) bool {
+	return strings.HasPrefix(key, "teleport.dev/") ||
+		strings.HasPrefix(key, "teleport.hidden/") ||
+		strings.HasPrefix(key, "teleport.internal/")
+}
+
+// formatLabelsWrapped filters and sorts labels matching official tsh FormatLabels:
+//   1. Plain user labels (no '/'), sorted alphabetically
+//   2. Other namespaced labels (contain '/'), sorted alphabetically
+//   3. teleport.{dev,hidden,internal}/ labels (included only when verbose == true)
+// Packs labels across clean continuation lines without ever splitting mid-label.
+func formatLabelsWrapped(r *ui.Renderer, labels map[string]string, maxWidth int, verbose bool) []string {
+	var plainKeys, namespacedKeys, internalKeys []string
+	for k := range labels {
+		if isTeleportInternalLabel(k) {
+			if verbose {
+				internalKeys = append(internalKeys, k)
+			}
+			continue
+		}
+		if strings.Contains(k, "/") {
+			namespacedKeys = append(namespacedKeys, k)
+			continue
+		}
+		plainKeys = append(plainKeys, k)
+	}
+	sort.Strings(plainKeys)
+	sort.Strings(namespacedKeys)
+	sort.Strings(internalKeys)
+
+	ordered := make([]string, 0, len(plainKeys)+len(namespacedKeys)+len(internalKeys))
+	ordered = append(ordered, plainKeys...)
+	ordered = append(ordered, namespacedKeys...)
+	ordered = append(ordered, internalKeys...)
+
+	if len(ordered) == 0 {
 		return []string{r.Dim("—")}
 	}
-	keys := make([]string, 0, len(labels))
-	for k := range labels {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 
 	var lines []string
 	var curLine strings.Builder
 	curWidth := 0
 
-	for _, k := range keys {
+	for _, k := range ordered {
 		v := labels[k]
 		plainLen := len(k) + 1 + len(v)
 		styled := r.Dim(k+"=") + v
+		if isTeleportInternalLabel(k) {
+			styled = r.Comment(k + "=" + v)
+		}
 
 		if curWidth == 0 {
 			curLine.WriteString(styled)

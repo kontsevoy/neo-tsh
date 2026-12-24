@@ -35,6 +35,8 @@ There should be two sets of colors: one for terminals with dark background, and 
 for terminals with a light background, to make sure readability doesn't suffer. The current
 background color must be detected at startup, default to dark if that's not possible.
 
+The colors to use are in examples/terminal-colors.sh
+
 ## Design considerations
 
 Begin by building a small reusable protocol core. The core would handle tasks such as 

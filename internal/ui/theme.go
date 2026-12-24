@@ -13,41 +13,41 @@ import (
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
-// Palette defines the strict 4-color semantic color set (excluding default terminal foreground).
-// Every color represents one consistent semantic role:
-//   1. Primary — brand glyph, subcommands, CLI flags, URLs, prompts, spinners
-//   2. Success — completed steps, active/logged-in status, healthy cert validity
-//   3. Tip     — tips/hints, warnings, argument value placeholders, unsupported badges
-//   4. Error   — failures, error callout borders & titles
+// Palette defines the exact 4-color semantic color set from examples/terminal-colors.sh
+// (not counting the terminal's default text color):
+//   1. Error   — failures, error callout borders & titles, invalid/expired states
+//   2. Warning — warnings, low TTL, insecure/ephemeral notices, <ARG> value hints, unsupported badges
+//   3. Tip     — tips/suggestions, command names, CLI flags, brand glyph, URLs, prompts, spinners, ✓ status
+//   4. Comment — comments, borders, dividers, label keys, defaults, $ENV_VAR, UUIDs, secondary metadata
 type Palette struct {
-	Primary24, Primary16 string
-	Success24, Success16 string
-	Tip24, Tip16         string
 	Error24, Error16     string
+	Warning24, Warning16 string
+	Tip24, Tip16         string
+	Comment24, Comment16 string
 }
 
-// DarkPalette is tuned for high legibility on dark terminal backgrounds.
+// DarkPalette — Tokyo Night (dark background, default). Exact values from examples/terminal-colors.sh.
 var DarkPalette = Palette{
-	Primary24: "38;2;56;189;248",  // Sky Cyan (#38BDF8)
-	Primary16: "36",               // ANSI Cyan
-	Success24: "38;2;52;211;153",  // Emerald (#34D399)
-	Success16: "32",               // ANSI Green
-	Tip24:     "38;2;251;191;36",  // Amber (#FBBF24)
-	Tip16:     "33",               // ANSI Yellow
-	Error24:   "38;2;251;113;133", // Coral Red (#FB7185)
+	Error24:   "38;2;247;118;142", // #F7768E coral pink
 	Error16:   "31",               // ANSI Red
+	Warning24: "38;2;255;158;100", // #FF9E64 soft orange
+	Warning16: "33",               // ANSI Yellow
+	Tip24:     "38;2;122;162;247", // #7AA2F7 periwinkle blue
+	Tip16:     "34",               // ANSI Blue
+	Comment24: "38;2;125;135;171", // #7D87AB dusty blue-gray
+	Comment16: "90",               // ANSI Bright Black / Gray
 }
 
-// LightPalette is tuned for strong contrast on light terminal backgrounds.
+// LightPalette — Catppuccin Latte (light background). Exact values from examples/terminal-colors.sh.
 var LightPalette = Palette{
-	Primary24: "38;2;3;105;161", // Deep Cobalt (#0369A1)
-	Primary16: "34",             // ANSI Blue
-	Success24: "38;2;4;120;87",  // Forest Green (#047857)
-	Success16: "32",             // ANSI Green
-	Tip24:     "38;2;180;83;9",  // Deep Ochre (#B45309)
-	Tip16:     "33",             // ANSI Yellow/Brown
-	Error24:   "38;2;190;18;60", // Deep Crimson (#BE123C)
-	Error16:   "31",             // ANSI Red
+	Error24:   "38;2;188;49;88",   // #BC3158 raspberry red
+	Error16:   "31",               // ANSI Red
+	Warning24: "38;2;171;80;15",   // #AB500F deep burnt orange
+	Warning16: "33",               // ANSI Yellow/Orange
+	Tip24:     "38;2;121;58;191",  // #793ABF violet
+	Tip16:     "35",               // ANSI Magenta
+	Comment24: "38;2;117;121;142", // #75798E muted blue-gray
+	Comment16: "90",               // ANSI Bright Black / Gray
 }
 
 // Renderer provides adaptive, accessible terminal styling and layout helpers.
@@ -145,7 +145,7 @@ func detectUTF8() bool {
 }
 
 func (r *Renderer) palette() Palette {
-	if r.Palette.Primary24 == "" {
+	if r.Palette.Tip24 == "" {
 		if r.Background == BackgroundLight {
 			return LightPalette
 		}
@@ -168,7 +168,7 @@ func (r *Renderer) colorize(code24, code16 string, bold bool, text string) strin
 	return "\x1b[" + c + "m" + text + "\x1b[0m"
 }
 
-// --- Default terminal foreground attributes (0 palette colors used) ---
+// --- Default terminal foreground (0 palette colors used) ---
 
 func (r *Renderer) Bold(s string) string {
 	if !r.Color || s == "" {
@@ -177,56 +177,9 @@ func (r *Renderer) Bold(s string) string {
 	return "\x1b[1m" + s + "\x1b[0m"
 }
 
-// Dim uses ANSI faint (\x1b[2m) on the terminal's own default foreground color,
-// adapting cleanly to both dark and light backgrounds without consuming a palette color.
-func (r *Renderer) Dim(s string) string {
-	if !r.Color || s == "" {
-		return s
-	}
-	return "\x1b[2m" + s + "\x1b[0m"
-}
+// --- Exact 4-color semantic methods (from examples/terminal-colors.sh) ---
 
-// Border uses ANSI faint on default text for hairline box borders and dividers.
-func (r *Renderer) Border(s string) string {
-	return r.Dim(s)
-}
-
-// --- Strict 4-color semantic methods ---
-
-// 1. Primary: brand glyph, subcommands, CLI flags, URLs, prompts, spinners.
-func (r *Renderer) Primary(s string) string {
-	p := r.palette()
-	return r.colorize(p.Primary24, p.Primary16, false, s)
-}
-
-func (r *Renderer) PrimaryBold(s string) string {
-	p := r.palette()
-	return r.colorize(p.Primary24, p.Primary16, true, s)
-}
-
-// 2. Success: completed steps, active/logged-in titles, healthy validity.
-func (r *Renderer) Success(s string) string {
-	p := r.palette()
-	return r.colorize(p.Success24, p.Success16, false, s)
-}
-
-func (r *Renderer) SuccessBold(s string) string {
-	p := r.palette()
-	return r.colorize(p.Success24, p.Success16, true, s)
-}
-
-// 3. Tip / Warning: tips/hints, warnings, value placeholders, expiring TTL, unsupported badges.
-func (r *Renderer) Tip(s string) string {
-	p := r.palette()
-	return r.colorize(p.Tip24, p.Tip16, false, s)
-}
-
-func (r *Renderer) TipBold(s string) string {
-	p := r.palette()
-	return r.colorize(p.Tip24, p.Tip16, true, s)
-}
-
-// 4. Error: failures, error titles & borders.
+// 1. Error: failures, error callout borders & titles, expired/invalid markers.
 func (r *Renderer) Error(s string) string {
 	p := r.palette()
 	return r.colorize(p.Error24, p.Error16, false, s)
@@ -237,30 +190,63 @@ func (r *Renderer) ErrorBold(s string) string {
 	return r.colorize(p.Error24, p.Error16, true, s)
 }
 
-// Pill renders a clean bracketed badge using default foreground + faint brackets (0 extra colors).
+// 2. Warning: warnings, low TTL, insecure/ephemeral notices, argument hints, unsupported badges.
+func (r *Renderer) Warning(s string) string {
+	p := r.palette()
+	return r.colorize(p.Warning24, p.Warning16, false, s)
+}
+
+func (r *Renderer) WarningBold(s string) string {
+	p := r.palette()
+	return r.colorize(p.Warning24, p.Warning16, true, s)
+}
+
+// 3. Tip: tips/suggestions, command names, CLI flags, brand glyph, URLs, prompts, spinners, ✓ status.
+func (r *Renderer) Tip(s string) string {
+	p := r.palette()
+	return r.colorize(p.Tip24, p.Tip16, false, s)
+}
+
+func (r *Renderer) TipBold(s string) string {
+	p := r.palette()
+	return r.colorize(p.Tip24, p.Tip16, true, s)
+}
+
+// 4. Comment: comments, borders, dividers, label keys, defaults, $ENV_VAR, UUIDs, secondary metadata.
+func (r *Renderer) Comment(s string) string {
+	p := r.palette()
+	return r.colorize(p.Comment24, p.Comment16, false, s)
+}
+
+// Pill renders a clean bracketed badge using Comment brackets + default Bold text.
 func (r *Renderer) Pill(s string) string {
 	if !r.Color {
 		return "[" + s + "]"
 	}
-	return r.Dim("[") + r.Bold(s) + r.Dim("]")
+	return r.Comment("[") + r.Bold(s) + r.Comment("]")
 }
 
-// WarnPill renders a compact Tip-colored tag like "(unsupported in v1)".
+// WarnPill renders a compact Warning-colored tag like "(unsupported in v1)".
 func (r *Renderer) WarnPill(s string) string {
-	return r.Tip("(" + s + ")")
+	return r.Warning("(" + s + ")")
 }
 
-// Compatibility aliases mapped strictly onto the 4 semantic colors so all existing
-// call sites stay within the 4-color budget.
-func (r *Renderer) Accent(s string) string    { return r.PrimaryBold(s) }
-func (r *Renderer) Cyan(s string) string      { return r.Primary(s) }
-func (r *Renderer) CyanBold(s string) string  { return r.PrimaryBold(s) }
-func (r *Renderer) Green(s string) string     { return r.Success(s) }
-func (r *Renderer) GreenBold(s string) string { return r.SuccessBold(s) }
-func (r *Renderer) Yellow(s string) string    { return r.Tip(s) }
-func (r *Renderer) YellowBold(s string) string { return r.TipBold(s) }
-func (r *Renderer) Red(s string) string       { return r.Error(s) }
-func (r *Renderer) RedBold(s string) string   { return r.ErrorBold(s) }
+// Semantic aliases mapped strictly onto the 4 palette colors (zero extra colors).
+func (r *Renderer) Dim(s string) string         { return r.Comment(s) }
+func (r *Renderer) Border(s string) string      { return r.Comment(s) }
+func (r *Renderer) Primary(s string) string     { return r.Tip(s) }
+func (r *Renderer) PrimaryBold(s string) string { return r.TipBold(s) }
+func (r *Renderer) Success(s string) string     { return r.Tip(s) }
+func (r *Renderer) SuccessBold(s string) string { return r.TipBold(s) }
+func (r *Renderer) Accent(s string) string      { return r.TipBold(s) }
+func (r *Renderer) Cyan(s string) string        { return r.Tip(s) }
+func (r *Renderer) CyanBold(s string) string    { return r.TipBold(s) }
+func (r *Renderer) Green(s string) string       { return r.Tip(s) }
+func (r *Renderer) GreenBold(s string) string   { return r.TipBold(s) }
+func (r *Renderer) Yellow(s string) string      { return r.Warning(s) }
+func (r *Renderer) YellowBold(s string) string  { return r.WarningBold(s) }
+func (r *Renderer) Red(s string) string         { return r.Error(s) }
+func (r *Renderer) RedBold(s string) string     { return r.ErrorBold(s) }
 
 // Glyphs adapt cleanly to UTF-8 vs ASCII environments.
 func (r *Renderer) GlyphBrand() string {
