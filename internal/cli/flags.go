@@ -1303,7 +1303,7 @@ func buildRootHelp() ui.HelpDoc {
 	return ui.HelpDoc{
 		Brand:   "neo-tsh",
 		Version: "v" + Version,
-		Summary: "A fast, minimal Teleport CLI with native SSH, WebAuthn/CTAP2, Browser MFA, and ~/.tsh compatibility.",
+		Summary: "A minimal, fast Teleport CLI with SSH, browser MFA, and tsh compatibility.",
 		Usage: []string{
 			"neo-tsh login [<flags>] [<cluster>]",
 			"neo-tsh status [<flags>]",
@@ -1316,7 +1316,7 @@ func buildRootHelp() ui.HelpDoc {
 			{Name: "login", Description: "Log in to a Teleport cluster and retrieve short-lived SSH & TLS certificates."},
 			{Name: "status", Description: "Display active proxy profiles, roles, logins, and retrieved certificates."},
 			{Name: "ls", Description: "List and search remote SSH nodes in the cluster."},
-			{Name: "ssh", Description: "Run an interactive shell, execute commands, or forward ports over Teleport ProxySSH."},
+			{Name: "ssh", Description: "Run an interactive shell, execute commands, or forward ports over SSH."},
 			{Name: "logout", Description: "Delete stored cluster certificates, keys, and active profiles."},
 			{Name: "headless", Description: "Approve or deny pending headless CLI login requests via WebAuthn MFA."},
 			{Name: "version", Description: "Print neo-tsh version information."},
