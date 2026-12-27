@@ -1,0 +1,5 @@
+{
+  "user": "alice",
+  "pass": "<redacted>",
+  "browser_mfa_tsh_redirect_url": "http://127.0.0.1:45678/callback?secret_key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}

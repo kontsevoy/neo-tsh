@@ -1,0 +1,12 @@
+{
+  "webauthn_response": {
+    "id": "VIlQkAcpl2OWmyXxOKOy7g",
+    "rawId": "VIlQkAcpl2OWmyXxOKOy7g",
+    "type": "public-key",
+    "response": {
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoibmdVMnVCSnhfWjhDYjNIdm9kV28yaE8wNk95aDdJLWg4SEJIeURGUVg3ZyIsIm9yaWdpbiI6Imh0dHBzOi8vbG9jYWxob3N0OjMwODAiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+      "signature": "MEUCIBWtI9FFXbWE_4RTpIO0Semq96OEUTUqkbyChawAH05JAiEAoVBNMBSd2DrMIER5R822Zj-4C2RdCgnht4yjj6Mxw7E"
+    }
+  }
+}

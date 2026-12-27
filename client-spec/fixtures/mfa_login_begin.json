@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "webauthn_challenge": null,
+    "totp_challenge": true,
+    "sso_challenge": null,
+    "browser_challenge": null
+  }
+}

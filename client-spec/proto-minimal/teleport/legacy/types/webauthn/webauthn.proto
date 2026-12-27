@@ -1,0 +1,63 @@
+// Minimal, wire-compatible subset of
+// api/proto/teleport/legacy/types/webauthn/webauthn.proto (package webauthn).
+// Pure proto3; no gogoproto imports. Contains the assertion (login) message
+// tree used by v1.1 WebAuthn, passwordless, and browser MFA flows; creation
+// (registration) messages are intentionally omitted.
+syntax = "proto3";
+
+package webauthn;
+
+// Credential assertion used for login ceremonies.
+message CredentialAssertion {
+  PublicKeyCredentialRequestOptions public_key = 1;
+}
+
+// Request options necessary for credential assertions, aka login ceremonies.
+// https://www.w3.org/TR/webauthn-2/#dictionary-assertion-options
+message PublicKeyCredentialRequestOptions {
+  bytes challenge = 1;
+  int64 timeout_ms = 2;
+  string rp_id = 3;
+  repeated CredentialDescriptor allow_credentials = 4;
+  AuthenticationExtensionsClientInputs extensions = 5;
+  string user_verification = 6;
+}
+
+// Assertion response returned by the authenticator.
+// https://www.w3.org/TR/webauthn-2/#authenticatorassertionresponse
+message CredentialAssertionResponse {
+  string type = 1;
+  bytes raw_id = 2;
+  AuthenticatorAssertionResponse response = 3;
+  AuthenticationExtensionsClientOutputs extensions = 4;
+}
+
+message AuthenticatorAssertionResponse {
+  bytes client_data_json = 1;
+  bytes authenticator_data = 2;
+  bytes signature = 3;
+  bytes user_handle = 4;
+}
+
+// Extensions supplied by the Relying Party during credential assertion.
+message AuthenticationExtensionsClientInputs {
+  string app_id = 1;
+  bool cred_props = 2;
+}
+
+// Extensions supplied by the authenticator during credential assertion.
+message AuthenticationExtensionsClientOutputs {
+  bool app_id = 1;
+  CredentialPropertiesOutput cred_props = 2;
+}
+
+message CredentialPropertiesOutput {
+  bool rk = 1;
+}
+
+// Public key credential descriptor.
+// https://www.w3.org/TR/webauthn-2/#dictdef-publickeycredentialdescriptor
+message CredentialDescriptor {
+  string type = 1;
+  bytes id = 2;
+}

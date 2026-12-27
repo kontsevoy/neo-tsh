@@ -1,0 +1,46 @@
+// Minimal, wire-compatible subset of
+// api/proto/teleport/transport/v1/transport_service.proto
+// (package teleport.transport.v1). v1 scope: ProxySSH + GetClusterDetails.
+syntax = "proto3";
+
+package teleport.transport.v1;
+
+service TransportService {
+  rpc GetClusterDetails(GetClusterDetailsRequest) returns (GetClusterDetailsResponse);
+  rpc ProxySSH(stream ProxySSHRequest) returns (stream ProxySSHResponse);
+}
+
+message ProxySSHRequest {
+  TargetHost dial_target = 1;
+  oneof frame {
+    Frame ssh = 2;
+    Frame agent = 3;
+  }
+}
+
+message ProxySSHResponse {
+  ClusterDetails details = 1;
+  oneof frame {
+    Frame ssh = 2;
+    Frame agent = 3;
+  }
+}
+
+message Frame {
+  bytes payload = 1;
+}
+
+message TargetHost {
+  string host_port = 1;
+  string cluster = 2;
+}
+
+message GetClusterDetailsRequest {}
+
+message GetClusterDetailsResponse {
+  ClusterDetails details = 1;
+}
+
+message ClusterDetails {
+  bool fips_enabled = 1;
+}

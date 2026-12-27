@@ -1,0 +1,9 @@
+{
+  "user": "alice",
+  "password": "<redacted>",
+  "ssh_pub_key": "c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVBMR0c4OWR3SmlUYTFuUXhmb2c0Y3lReC9Oa09PYkYybDQxcnNvMUtianYgZWtvbnRzZXZveUBvcGVuY29kZQ==",
+  "tls_pub_key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFaU90QkwzTHlSQWpuTnFFWGQxY2pHUWE4WGFSVgpQUi9jWjBHZ0JJb0J2eG5xcjQ0RVlzbFc2RGRrdlMxcDhGN3JTSkhIRm9EekhGRlQvSm5DUGhaaDVnPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==",
+  "ttl": 0,
+  "compatibility": "standard",
+  "totp_code": "<redacted>"
+}

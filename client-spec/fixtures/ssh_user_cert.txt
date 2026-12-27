@@ -1,0 +1,20 @@
+/tmp/opencode/harness-run/adapter-state/keys/localhost/alice-ssh/local.teleport.test-cert.pub:
+        Type: ssh-ed25519-cert-v01@openssh.com user certificate
+        Public key: ED25519-CERT SHA256:RGRW9BH2UXWl+mTCEbuooM2k6H6YDRQ5iZuA2Zp/pd0
+        Signing CA: ED25519 SHA256:6KritwkoBl7aefNe/F4h548HMwUewhEia9mZ0cUjiMM (using ssh-ed25519)
+        Key ID: "alice"
+        Serial: 0
+        Valid: from 2026-12-23T06:43:31 to 2026-12-23T18:44:31
+        Principals: 
+                ekontsevoy
+                root
+                -teleport-internal-join
+        Critical Options: (none)
+        Extensions: 
+                login-ip UNKNOWN OPTION: 000000093132372e302e302e31 (len 13)
+                permit-port-forwarding
+                permit-pty
+                private-key-policy UNKNOWN OPTION: 000000046e6f6e65 (len 8)
+                teleport-roles UNKNOWN OPTION: 000000217b22726f6c6573223a5b22726571756573746572222c226465762d737368225d7d (len 37)
+                teleport-route-to-cluster UNKNOWN OPTION: 000000136c6f63616c2e74656c65706f72742e74657374 (len 23)
+                teleport-traits UNKNOWN OPTION: 0000014a7b226177735f726f6c655f61726e73223a6e756c6c2c22617a7572655f6964656e746974696573223a6e756c6c2c2264625f6e616d6573223a6e756c6c2c2264625f726f6c6573223a6e756c6c2c2264625f7573657273223a6e756c6c2c226763705f736572766963655f6163636f756e7473223a6e756c6c2c226769746875625f6f726773223a6e756c6c2c22686f73745f757365725f676964223a5b22225d2c22686f73745f757365725f756964223a5b22225d2c226b756265726e657465735f67726f757073223a6e756c6c2c226b756265726e657465735f7573657273223a6e756c6c2c226c696e75785f6465736b746f705f6c6f67696e73223a6e756c6c2c226c6f67696e73223a5b22656b6f6e747365766f79222c22726f6f74225d2c226d63705f746f6f6c73223a6e756c6c2c2277696e646f77735f6c6f67696e73223a6e756c6c7d (len 334)

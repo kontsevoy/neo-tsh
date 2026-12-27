@@ -1,0 +1,39 @@
+{
+  "kind": "access_request",
+  "version": "v3",
+  "metadata": {
+    "name": "01a2a35c-e551-78ab-a1bf-e302d9683feb",
+    "revision": "d09251bf-6912-4fd8-8a96-c40ae5b300a8"
+  },
+  "spec": {
+    "user": "alice",
+    "roles": [
+      "requestable-ssh"
+    ],
+    "state": 1,
+    "created": "2026-12-23T14:45:03.953571642Z",
+    "expires": "2026-12-23T15:45:03.953687273Z",
+    "request_reason": "fixture capture",
+    "thresholds": [
+      {
+        "name": "default",
+        "approve": 1,
+        "deny": 1
+      }
+    ],
+    "rtm": {
+      "requestable-ssh": {
+  "s": [
+    {
+      "i": [
+        0
+      ]
+    }
+  ]
+}
+    },
+    "max_duration": "2026-12-23T15:45:03.953687273Z",
+    "session_ttl": "2026-12-23T15:45:03.953687273Z",
+    "expiry": "2026-12-23T15:45:03.953687273Z"
+  }
+}

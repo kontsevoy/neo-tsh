@@ -1,0 +1,37 @@
+Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number:
+            50:76:79:44:91:ce:72:28:33:fb:f0:b7:31:c7:5b:32
+        Signature Algorithm: ecdsa-with-SHA256
+        Issuer: O=local.teleport.test, CN=local.teleport.test, serialNumber=328252124410255106089410542142052974171
+        Validity
+            Not Before: Dec 23 14:43:31 2026 GMT
+            Not After : Dec 24 02:44:31 2026 GMT
+        Subject: L=root + L=ekontsevoy + L=-teleport-internal-join, street=local.teleport.test, postalCode={"aws_role_arns":null,"azure_identities":null,"db_names":null,"db_roles":null,"db_users":null,"gcp_service_accounts":null,"github_orgs":null,"host_user_gid":[""],"host_user_uid":[""],"kubernetes_groups":null,"kubernetes_users":null,"linux_desktop_logins":null,"logins":["ekontsevoy","root"],"mcp_tools":null,"windows_logins":null}, O=dev-ssh + O=requester, CN=alice, 1.3.9999.1.7=local.teleport.test, 1.3.9999.1.9=127.0.0.1, 1.3.9999.1.20=local, 1.3.9999.1.15=none
+        Subject Public Key Info:
+            Public Key Algorithm: id-ecPublicKey
+                Public-Key: (256 bit)
+                pub:
+                    04:e8:27:86:4f:46:a4:e0:72:e9:07:fc:70:76:ff:
+                    9a:60:d2:3c:e0:68:16:69:40:35:89:bd:0c:d7:c9:
+                    62:6f:8b:15:1f:be:88:f2:8c:d1:b1:5e:62:40:26:
+                    61:cc:ca:55:7f:44:00:41:62:69:ba:58:a1:4c:8c:
+                    bf:f8:7f:f5:0d
+                ASN1 OID: prime256v1
+                NIST CURVE: P-256
+        X509v3 extensions:
+            X509v3 Key Usage: critical
+                Digital Signature
+            X509v3 Extended Key Usage: 
+                TLS Web Server Authentication, TLS Web Client Authentication
+            X509v3 Basic Constraints: critical
+                CA:FALSE
+            X509v3 Authority Key Identifier: 
+                B7:B1:B6:1D:CE:17:A3:8A:28:41:C5:4F:9B:51:E1:A6:2B:93:96:C2
+    Signature Algorithm: ecdsa-with-SHA256
+    Signature Value:
+        30:45:02:21:00:bc:1d:d4:83:54:c4:0b:3b:91:fc:30:85:8d:
+        ee:da:e1:61:26:90:22:3d:18:c8:ea:3c:03:13:8d:4d:0e:f9:
+        11:02:20:41:8c:f5:b0:79:5f:16:aa:c2:f5:dd:dc:32:3f:68:
+        f9:0d:e6:19:4d:da:80:3f:4e:2c:df:da:56:ba:4f:c8:f8

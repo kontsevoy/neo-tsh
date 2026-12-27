@@ -1,0 +1,242 @@
+// Minimal, wire-compatible subset of
+// api/proto/teleport/legacy/client/proto/authservice.proto (package proto).
+// Pure proto3; no gogoproto or Teleport legacy imports besides our own
+// pruned types/mfa files. See ../../../../MAPPING.md.
+syntax = "proto3";
+
+package proto;
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "teleport/legacy/types/types.proto";
+import "teleport/legacy/types/webauthn/webauthn.proto";
+import "teleport/mfa/v1/mfa.proto";
+
+service AuthService {
+  rpc GenerateUserCerts(UserCertsRequest) returns (Certs);
+  rpc CreateAuthenticateChallenge(CreateAuthenticateChallengeRequest) returns (MFAAuthenticateChallenge);
+  rpc IsMFARequired(IsMFARequiredRequest) returns (IsMFARequiredResponse);
+  rpc ListUnifiedResources(ListUnifiedResourcesRequest) returns (ListUnifiedResourcesResponse);
+  rpc ListAccessRequests(ListAccessRequestsRequest) returns (ListAccessRequestsResponse);
+  rpc GetAccessRequestsV2(types.AccessRequestFilter) returns (stream types.AccessRequestV3);
+  rpc CreateAccessRequestV2(types.AccessRequestV3) returns (types.AccessRequestV3);
+  rpc SetAccessRequestState(RequestStateSetter) returns (google.protobuf.Empty);
+}
+
+// From api/proto/teleport/legacy/client/proto/certs.proto
+message Certs {
+  bytes SSH = 1;
+  bytes TLS = 2;
+  repeated bytes TLSCACerts = 3;
+  repeated bytes SSHCACerts = 4;
+}
+
+message RouteToDatabase {
+  string ServiceName = 1;
+  string Protocol = 2;
+  string Username = 3;
+  string Database = 4;
+  repeated string Roles = 5;
+}
+
+message RouteToApp {
+  string Name = 1;
+  string PublicAddr = 3;
+  string ClusterName = 4;
+  string AWSRoleARN = 5;
+  string AzureIdentity = 6;
+  string GCPServiceAccount = 7;
+  string URI = 8;
+  uint32 TargetPort = 9;
+  string AWSCredentialProcessCredentials = 10;
+  string scope = 11;
+}
+
+message UserCertsRequest {
+  string Username = 2;
+  google.protobuf.Timestamp Expires = 3;
+  string Format = 4;
+  string RouteToCluster = 5;
+  repeated string AccessRequests = 6;
+  string KubernetesCluster = 7;
+  RouteToDatabase RouteToDatabase = 8;
+  string NodeName = 9;
+
+  enum CertUsage {
+    All = 0;
+    SSH = 1;
+    Kubernetes = 2;
+    Database = 3;
+    App = 4;
+    WindowsDesktop = 5;
+    AccessGraphAPI = 6;
+    LinuxDesktop = 7;
+  }
+  CertUsage Usage = 10;
+  RouteToApp RouteToApp = 11;
+  repeated string RoleRequests = 12;
+  bool UseRoleRequests = 14;
+  repeated string DropAccessRequests = 15;
+  string ConnectionDiagnosticID = 16;
+  MFAAuthenticateResponse MFAResponse = 18;
+  string SSHLogin = 19;
+
+  enum CertPurpose {
+    CERT_PURPOSE_UNSPECIFIED = 0;
+    CERT_PURPOSE_LOGIN_CERTS = 1;
+    CERT_PURPOSE_SINGLE_USE_CERTS = 2;
+  }
+  CertPurpose Purpose = 21;
+  bytes SSHPublicKey = 22;
+  bytes TLSPublicKey = 23;
+}
+
+message UserCredentials {
+  string Username = 1;
+  bytes Password = 2;
+}
+
+message ContextUser {}
+
+// Passwordless marks requests for passwordless challenges.
+message Passwordless {}
+
+message CreateAuthenticateChallengeRequest {
+  oneof Request {
+    UserCredentials UserCredentials = 1;
+    string RecoveryStartTokenID = 2;
+    ContextUser ContextUser = 3;
+    Passwordless Passwordless = 4;
+  }
+  IsMFARequiredRequest MFARequiredCheck = 5;
+  teleport.mfa.v1.ChallengeExtensions ChallengeExtensions = 6;
+  string SSOClientRedirectURL = 7;
+  string ProxyAddress = 8;
+  string BrowserMFATSHRedirectURL = 9;
+  string BrowserMFARequestID = 10;
+}
+
+message MFAAuthenticateChallenge {
+  TOTPChallenge TOTP = 2;
+  webauthn.CredentialAssertion WebauthnChallenge = 3;
+  MFARequired MFARequired = 4;
+  BrowserMFAChallenge BrowserMFAChallenge = 6;
+  // Field 5 (SSO) intentionally pruned.
+}
+
+message MFAAuthenticateResponse {
+  oneof Response {
+    TOTPResponse TOTP = 2;
+    webauthn.CredentialAssertionResponse Webauthn = 3;
+    BrowserMFAResponse Browser = 5;
+    // Field 4 (SSO) intentionally pruned.
+  }
+}
+
+// BrowserMFAChallenge contains browser MFA request details.
+message BrowserMFAChallenge {
+  string request_id = 1;
+}
+
+// BrowserMFAResponse is a response to BrowserMFAChallenge.
+message BrowserMFAResponse {
+  string request_id = 1;
+  webauthn.CredentialAssertionResponse webauthn_response = 2;
+}
+
+message TOTPChallenge {}
+message TOTPResponse {
+  string Code = 1;
+}
+
+enum MFARequired {
+  MFA_REQUIRED_UNSPECIFIED = 0;
+  MFA_REQUIRED_YES = 1;
+  MFA_REQUIRED_NO = 2;
+}
+
+message NodeLogin {
+  string Node = 1;
+  string Login = 2;
+}
+
+message IsMFARequiredRequest {
+  oneof Target {
+    string KubernetesCluster = 1;
+    RouteToDatabase Database = 2;
+    NodeLogin Node = 3;
+    RouteToApp App = 6;
+  }
+}
+
+message IsMFARequiredResponse {
+  bool Required = 1;
+  MFARequired MFARequired = 2;
+}
+
+message ListUnifiedResourcesRequest {
+  repeated string Kinds = 1;
+  int32 Limit = 2;
+  string StartKey = 3;
+  map<string, string> Labels = 4;
+  string PredicateExpression = 5;
+  repeated string SearchKeywords = 6;
+  types.SortBy SortBy = 7;
+  bool UseSearchAsRoles = 9;
+  bool UsePreviewAsRoles = 10;
+  bool PinnedOnly = 11;
+  bool IncludeLogins = 12;
+  bool IncludeRequestable = 14;
+}
+
+message ListUnifiedResourcesResponse {
+  repeated PaginatedResource Resources = 1;
+  string NextKey = 2;
+}
+
+message PaginatedResource {
+  oneof resource {
+    types.DatabaseServerV3 DatabaseServer = 1;
+    types.AppServerV3 AppServer = 2;
+    types.ServerV2 Node = 3;
+    types.KubernetesClusterV3 KubeCluster = 6;
+    types.KubernetesServerV3 KubernetesServer = 7;
+  }
+  repeated string Logins = 13;
+  bool RequiresRequest = 14;
+}
+
+enum AccessRequestSort {
+  DEFAULT = 0;
+  CREATED = 1;
+  STATE = 2;
+  USER = 3;
+}
+
+message UserDisplay {
+  string Primary = 1;
+  string Secondary = 2;
+}
+
+message ListAccessRequestsRequest {
+  types.AccessRequestFilter Filter = 1;
+  AccessRequestSort Sort = 2;
+  bool Descending = 3;
+  int32 Limit = 4;
+  string StartKey = 5;
+}
+
+message ListAccessRequestsResponse {
+  repeated types.AccessRequestV3 AccessRequests = 1;
+  string NextKey = 2;
+  map<string, UserDisplay> UserDisplays = 3;
+}
+
+message RequestStateSetter {
+  string ID = 1;
+  types.RequestState State = 2;
+  string Delegator = 3;
+  string Reason = 4;
+  repeated string Roles = 6;
+  google.protobuf.Timestamp AssumeStartTime = 7;
+}

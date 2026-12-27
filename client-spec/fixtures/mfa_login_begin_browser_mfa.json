@@ -1,0 +1,21 @@
+{
+  "webauthn_challenge": {
+    "publicKey": {
+      "challenge": "KLwcYko/PV38Aqki0ZXoUZEdE2dMmY/IwUwmZ4VH1xw=",
+      "timeout": 300000,
+      "rpId": "localhost",
+      "allowCredentials": [
+        {
+          "type": "public-key",
+          "id": "VIlQkAcpl2OWmyXxOKOy7g=="
+        }
+      ],
+      "userVerification": "discouraged"
+    }
+  },
+  "totp_challenge": false,
+  "sso_challenge": null,
+  "browser_challenge": {
+    "requestId": "abde5f27-e930-4587-ad89-fa62e47e4f33"
+  }
+}
