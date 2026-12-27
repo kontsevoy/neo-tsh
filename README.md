@@ -22,3 +22,8 @@ This produces `./neo-tsh` executable, tested on MacOS and Linux.
 
 It offers nicer CLI user experience: better messages/language, coloring,
 and formatting.
+
+## Limitations
+
+The feature set, the spec and tests were generated against the OSS repo.
+Enterprise features are not implemented.
